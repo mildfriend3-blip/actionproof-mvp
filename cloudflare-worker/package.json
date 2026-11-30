@@ -1,0 +1,16 @@
+{
+  "name": "actionproof-cloudflare-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/build-output-utils": "^0.8.0",
+    "@cloudflare/config": "^0.18.0",
+    "@cloudflare/workers-types": "^4.20260405.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}

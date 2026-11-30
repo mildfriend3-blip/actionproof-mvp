@@ -1,0 +1,1181 @@
+import {
+  buildActionCanonicalPayload,
+  computeSha256Digest,
+  loadEd25519Keys,
+  type Ed25519KeyContext,
+} from "./crypto";
+import {
+  ensureDbReady,
+  executeSimulatedAdapter,
+  rowToAction,
+  rowToAgent,
+  rowToApproval,
+  rowToPolicy,
+  rowToReceipt,
+} from "./db";
+import { evaluateActionAgainstPolicies } from "./policy";
+import type { ActionProposalRequest, AgentRecord, Env, PolicyRecord } from "./types";
+
+const AUTHORIZED_REVIEWERS: Record<
+  string,
+  { name: string; role: string; max_approval_usd: number }
+> = {
+  "elena.vance@actionproof.demo": {
+    name: "Elena Vance",
+    role: "VP of Finance",
+    max_approval_usd: 250000,
+  },
+  "marcus.chen@actionproof.demo": {
+    name: "Marcus Chen",
+    role: "Chief Information Security Officer",
+    max_approval_usd: 500000,
+  },
+  "priya.nair@actionproof.demo": {
+    name: "Priya Nair",
+    role: "Controller",
+    max_approval_usd: 100000,
+  },
+};
+
+function jsonResponse(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function errorResponse(detail: string, status = 400): Response {
+  return jsonResponse({ detail }, status);
+}
+
+function genId(prefix: string): string {
+  return `${prefix}-${crypto.randomUUID().replace(/-/g, "").slice(0, 8).toUpperCase()}`;
+}
+
+function validateProposal(raw: unknown): ActionProposalRequest {
+  if (!raw || typeof raw !== "object") {
+    throw new Error("Invalid JSON body");
+  }
+  const b = raw as Record<string, unknown>;
+  const reqStr = (k: string) => {
+    const v = typeof b[k] === "string" ? b[k].trim() : "";
+    if (!v) throw new Error(`Field '${k}' is required and cannot be blank`);
+    return v;
+  };
+  const amount = Number(b.amount);
+  if (!Number.isFinite(amount) || amount < 0) {
+    throw new Error("Field 'amount' must be a non-negative number");
+  }
+  const currency = typeof b.currency === "string" && b.currency.trim() ? b.currency.trim().toUpperCase() : "USD";
+  return {
+    agent_id: reqStr("agent_id"),
+    action_type: reqStr("action_type"),
+    recipient: reqStr("recipient"),
+    amount,
+    currency,
+    description: reqStr("description"),
+    requested_operation: reqStr("requested_operation"),
+  };
+}
+
+async function listPolicies(db: D1Database): Promise<PolicyRecord[]> {
+  const { results } = await db.prepare("SELECT * FROM policies ORDER BY id ASC").all();
+  return (results || []).map((r) => rowToPolicy(r as Record<string, unknown>));
+}
+
+async function getAgent(db: D1Database, id: string): Promise<AgentRecord | null> {
+  const row = await db
+    .prepare(
+      `SELECT a.*,
+              COALESCE(stats.total_requests, 0) AS total_requests,
+              COALESCE(stats.blocked_requests, 0) AS blocked_requests
+       FROM agents a
+       LEFT JOIN (
+         SELECT agent_id,
+                COUNT(*) AS total_requests,
+                SUM(CASE WHEN decision = 'BLOCK' THEN 1 ELSE 0 END) AS blocked_requests
+         FROM actions GROUP BY agent_id
+       ) stats ON a.id = stats.agent_id
+       WHERE a.id = ?`
+    )
+    .bind(id)
+    .first();
+  return row ? rowToAgent(row as Record<string, unknown>) : null;
+}
+
+async function listAgents(db: D1Database): Promise<AgentRecord[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT a.*,
+              COALESCE(stats.total_requests, 0) AS total_requests,
+              COALESCE(stats.blocked_requests, 0) AS blocked_requests
+       FROM agents a
+       LEFT JOIN (
+         SELECT agent_id,
+                COUNT(*) AS total_requests,
+                SUM(CASE WHEN decision = 'BLOCK' THEN 1 ELSE 0 END) AS blocked_requests
+         FROM actions GROUP BY agent_id
+       ) stats ON a.id = stats.agent_id
+       ORDER BY a.created_at ASC`
+    )
+    .all();
+  return (results || []).map((r) => rowToAgent(r as Record<string, unknown>));
+}
+
+let cachedKeyCtx: { raw: string; ctx: Ed25519KeyContext } | null = null;
+
+async function getKeyContext(env: Env): Promise<Ed25519KeyContext> {
+  if (!env.ED25519_PRIVATE_KEY_JWK) {
+    throw new Error("Server Ed25519 secret key is not configured");
+  }
+  if (cachedKeyCtx && cachedKeyCtx.raw === env.ED25519_PRIVATE_KEY_JWK) {
+    return cachedKeyCtx.ctx;
+  }
+  const ctx = await loadEd25519Keys(env.ED25519_PRIVATE_KEY_JWK);
+  cachedKeyCtx = { raw: env.ED25519_PRIVATE_KEY_JWK, ctx };
+  return ctx;
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    if (!path.startsWith("/api")) {
+      return env.ASSETS.fetch(request);
+    }
+
+    try {
+      const keys = await getKeyContext(env);
+      await ensureDbReady(env.DB, keys);
+
+      // Health
+      if (path === "/api/health" && request.method === "GET") {
+        return jsonResponse({
+          status: "ok",
+          service: "actionproof-api",
+          environment: "cloudflare-workers-d1-simulation",
+        });
+      }
+
+      // Public Key
+      if (path === "/api/crypto/public-key" && request.method === "GET") {
+        return jsonResponse({
+          algorithm: "Ed25519",
+          digest_algorithm: "SHA-256 (Canonical JSON)",
+          fingerprint: keys.publicKeyFingerprint,
+          public_key_pem: keys.publicKeyPem,
+        });
+      }
+
+      // Reviewers
+      if (path === "/api/reviewers" && request.method === "GET") {
+        return jsonResponse(
+          Object.entries(AUTHORIZED_REVIEWERS).map(([email, info]) => ({
+            email,
+            name: info.name,
+            role: info.role,
+            max_approval_usd: info.max_approval_usd,
+          }))
+        );
+      }
+
+      // Dashboard stats
+      if (path === "/api/dashboard/stats" && request.method === "GET") {
+        const { results: actRows } = await env.DB.prepare(
+          "SELECT * FROM actions ORDER BY created_at DESC"
+        ).all();
+        const actions = (actRows || []).map((r) => rowToAction(r as Record<string, unknown>));
+
+        const allowed = actions.filter((a) => a.decision === "ALLOW").length;
+        const reqHuman = actions.filter((a) => a.decision === "REQUIRE_HUMAN").length;
+        const blocked = actions.filter((a) => a.decision === "BLOCK").length;
+
+        const pendingRow = await env.DB.prepare(
+          "SELECT COUNT(*) as c FROM approvals WHERE status = 'PENDING'"
+        ).first<{ c: number }>();
+        const receiptsRow = await env.DB.prepare("SELECT COUNT(*) as c FROM receipts").first<{
+          c: number;
+        }>();
+        const agentsRow = await env.DB.prepare(
+          "SELECT COUNT(*) as c FROM agents WHERE status = 'active'"
+        ).first<{ c: number }>();
+        const policiesRow = await env.DB.prepare(
+          "SELECT COUNT(*) as c FROM policies WHERE enabled = 1"
+        ).first<{ c: number }>();
+
+        const volMap = new Map<string, { ALLOW: number; REQUIRE_HUMAN: number; BLOCK: number }>();
+        for (const a of actions) {
+          const day = a.created_at.slice(0, 10);
+          const entry = volMap.get(day) || { ALLOW: 0, REQUIRE_HUMAN: 0, BLOCK: 0 };
+          entry[a.decision] += 1;
+          volMap.set(day, entry);
+        }
+        const action_volume = Array.from(volMap.entries())
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([date, counts]) => ({
+            date,
+            ...counts,
+            total: counts.ALLOW + counts.REQUIRE_HUMAN + counts.BLOCK,
+          }));
+
+        const riskCounts: Record<string, number> = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 };
+        for (const a of actions) {
+          const lvl = a.risk_level in riskCounts ? a.risk_level : "MEDIUM";
+          riskCounts[lvl] += 1;
+        }
+
+        return jsonResponse({
+          total_actions: actions.length,
+          allowed_actions: allowed,
+          require_human_actions: reqHuman,
+          blocked_actions: blocked,
+          policy_violations: blocked,
+          pending_approvals: pendingRow?.c ?? 0,
+          total_receipts: receiptsRow?.c ?? 0,
+          active_agents: agentsRow?.c ?? 0,
+          active_policies: policiesRow?.c ?? 0,
+          action_volume,
+          decision_distribution: [
+            { decision: "ALLOW", count: allowed },
+            { decision: "REQUIRE_HUMAN", count: reqHuman },
+            { decision: "BLOCK", count: blocked },
+          ],
+          risk_overview: ["CRITICAL", "HIGH", "MEDIUM", "LOW"].map((level) => ({
+            level,
+            count: riskCounts[level],
+          })),
+          recent_activity: actions.slice(0, 10),
+        });
+      }
+
+      // Evaluate action (dry-run)
+      if (path === "/api/actions/evaluate" && request.method === "POST") {
+        const proposal = validateProposal(await request.json());
+        const [agent, policies] = await Promise.all([
+          getAgent(env.DB, proposal.agent_id),
+          listPolicies(env.DB),
+        ]);
+        const evaluation = evaluateActionAgainstPolicies(proposal, agent, policies);
+        const canonical_payload = buildActionCanonicalPayload({
+          action_id: "PREVIEW",
+          agent_id: proposal.agent_id,
+          action_type: proposal.action_type,
+          recipient: proposal.recipient,
+          amount: proposal.amount,
+          currency: proposal.currency || "USD",
+          description: proposal.description,
+          requested_operation: proposal.requested_operation,
+        });
+        const payload_digest = await computeSha256Digest(canonical_payload);
+        return jsonResponse({ evaluation, canonical_payload, payload_digest });
+      }
+
+      // Submit action
+      if (path === "/api/actions/submit" && request.method === "POST") {
+        const proposal = validateProposal(await request.json());
+        const [agent, policies] = await Promise.all([
+          getAgent(env.DB, proposal.agent_id),
+          listPolicies(env.DB),
+        ]);
+        const evaluation = evaluateActionAgainstPolicies(proposal, agent, policies);
+        const action_id = genId("ACT");
+        const now = new Date().toISOString();
+        const currency = proposal.currency || "USD";
+        const canonical = buildActionCanonicalPayload({
+          action_id,
+          agent_id: proposal.agent_id,
+          action_type: proposal.action_type,
+          recipient: proposal.recipient,
+          amount: proposal.amount,
+          currency,
+          description: proposal.description,
+          requested_operation: proposal.requested_operation,
+        });
+        const digest = await computeSha256Digest(canonical);
+
+        let approvalId: string | null = null;
+        let receiptId: string | null = null;
+        let execStatus = "BLOCKED";
+        let execResult: Record<string, unknown> | null = null;
+        const stmts: D1PreparedStatement[] = [];
+
+        if (evaluation.decision === "ALLOW") {
+          receiptId = genId("RCP");
+          const sig = await keys.signDigest(digest);
+          if (!(await keys.verifyDigestSignature(digest, sig))) {
+            return errorResponse("Server Ed25519 signature self-check failed", 500);
+          }
+          execStatus = "EXECUTED_SIMULATED";
+          execResult = await executeSimulatedAdapter({
+            action_id,
+            agent_id: proposal.agent_id,
+            action_type: proposal.action_type,
+            recipient: proposal.recipient,
+            amount: proposal.amount,
+            currency,
+            requested_operation: proposal.requested_operation,
+            payload_digest: digest,
+            signature: sig,
+          });
+          stmts.push(
+            env.DB.prepare(
+              `INSERT INTO receipts (
+                id, action_id, approval_id, agent_id, action_type, recipient, amount, currency,
+                requested_operation, decision, triggered_rule_id, triggered_policy_id,
+                canonical_payload_json, payload_hash, signature, public_key_fingerprint,
+                approval_identity, execution_result_json, created_at
+              ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AUTO-POLICY-ENGINE', ?, ?)`
+            ).bind(
+              receiptId,
+              action_id,
+              proposal.agent_id,
+              proposal.action_type,
+              proposal.recipient,
+              Math.round(proposal.amount * 100) / 100,
+              currency,
+              proposal.requested_operation,
+              evaluation.decision,
+              evaluation.triggered_rule_id,
+              evaluation.triggered_policy_id,
+              JSON.stringify(canonical),
+              digest,
+              sig,
+              keys.publicKeyFingerprint,
+              JSON.stringify(execResult),
+              now
+            )
+          );
+        } else if (evaluation.decision === "REQUIRE_HUMAN") {
+          approvalId = genId("APR");
+          execStatus = "PENDING_HUMAN_APPROVAL";
+          stmts.push(
+            env.DB.prepare(
+              `INSERT INTO approvals (
+                id, action_id, agent_id, action_type, recipient, amount, currency,
+                description, requested_operation, escalation_reason, triggered_rule_id,
+                triggered_policy_id, payload_digest, status, created_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)`
+            ).bind(
+              approvalId,
+              action_id,
+              proposal.agent_id,
+              proposal.action_type,
+              proposal.recipient,
+              Math.round(proposal.amount * 100) / 100,
+              currency,
+              proposal.description,
+              proposal.requested_operation,
+              evaluation.reason,
+              evaluation.triggered_rule_id,
+              evaluation.triggered_policy_id,
+              digest,
+              now
+            )
+          );
+        } else {
+          receiptId = genId("RCP");
+          const sig = await keys.signDigest(digest);
+          execStatus = "BLOCKED";
+          execResult = {
+            mode: "ISOLATED_SIMULATION_ADAPTER",
+            status: "EXECUTION_PREVENTED",
+            reason: evaluation.reason,
+            blocked_at: now,
+          };
+          stmts.push(
+            env.DB.prepare(
+              `INSERT INTO receipts (
+                id, action_id, approval_id, agent_id, action_type, recipient, amount, currency,
+                requested_operation, decision, triggered_rule_id, triggered_policy_id,
+                canonical_payload_json, payload_hash, signature, public_key_fingerprint,
+                approval_identity, execution_result_json, created_at
+              ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`
+            ).bind(
+              receiptId,
+              action_id,
+              proposal.agent_id,
+              proposal.action_type,
+              proposal.recipient,
+              Math.round(proposal.amount * 100) / 100,
+              currency,
+              proposal.requested_operation,
+              evaluation.decision,
+              evaluation.triggered_rule_id,
+              evaluation.triggered_policy_id,
+              JSON.stringify(canonical),
+              digest,
+              sig,
+              keys.publicKeyFingerprint,
+              JSON.stringify(execResult),
+              now
+            )
+          );
+        }
+
+        stmts.push(
+          env.DB.prepare(
+            `INSERT INTO actions (
+              id, agent_id, action_type, recipient, amount, currency, description,
+              requested_operation, decision, triggered_rule_id, triggered_policy_id,
+              triggered_rule_name, reason, risk_score, risk_level, evaluated_rules_json,
+              canonical_payload_json, payload_digest, execution_status, execution_result_json,
+              approval_id, receipt_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).bind(
+            action_id,
+            proposal.agent_id,
+            proposal.action_type,
+            proposal.recipient,
+            Math.round(proposal.amount * 100) / 100,
+            currency,
+            proposal.description,
+            proposal.requested_operation,
+            evaluation.decision,
+            evaluation.triggered_rule_id,
+            evaluation.triggered_policy_id,
+            evaluation.triggered_rule_name,
+            evaluation.reason,
+            evaluation.risk_score,
+            evaluation.risk_level,
+            JSON.stringify(evaluation.evaluated_rules),
+            JSON.stringify(canonical),
+            digest,
+            execStatus,
+            execResult ? JSON.stringify(execResult) : null,
+            approvalId,
+            receiptId,
+            now
+          )
+        );
+
+        await env.DB.batch(stmts);
+
+        const actionRow = await env.DB.prepare("SELECT * FROM actions WHERE id = ?")
+          .bind(action_id)
+          .first();
+        const approvalRow = approvalId
+          ? await env.DB.prepare("SELECT * FROM approvals WHERE id = ?").bind(approvalId).first()
+          : null;
+        const receiptRow = receiptId
+          ? await env.DB.prepare("SELECT * FROM receipts WHERE id = ?").bind(receiptId).first()
+          : null;
+
+        return jsonResponse(
+          {
+            action: rowToAction(actionRow as Record<string, unknown>),
+            approval: approvalRow ? rowToApproval(approvalRow as Record<string, unknown>) : null,
+            receipt: receiptRow ? rowToReceipt(receiptRow as Record<string, unknown>) : null,
+          },
+          201
+        );
+      }
+
+      // List actions
+      if (path === "/api/actions" && request.method === "GET") {
+        const decision = url.searchParams.get("decision");
+        const agentId = url.searchParams.get("agent_id");
+        const search = url.searchParams.get("search");
+        let sql = "SELECT * FROM actions WHERE 1=1";
+        const binds: string[] = [];
+        if (decision) {
+          sql += " AND decision = ?";
+          binds.push(decision);
+        }
+        if (agentId) {
+          sql += " AND agent_id = ?";
+          binds.push(agentId);
+        }
+        if (search) {
+          sql += " AND (id LIKE ? OR agent_id LIKE ? OR recipient LIKE ? OR action_type LIKE ? OR description LIKE ?)";
+          const like = `%${search}%`;
+          binds.push(like, like, like, like, like);
+        }
+        sql += " ORDER BY created_at DESC";
+        const { results } = await env.DB.prepare(sql).bind(...binds).all();
+        return jsonResponse((results || []).map((r) => rowToAction(r as Record<string, unknown>)));
+      }
+
+      // Get action detail
+      const actionMatch = path.match(/^\/api\/actions\/([^/]+)$/);
+      if (actionMatch && request.method === "GET") {
+        const id = decodeURIComponent(actionMatch[1]);
+        const row = await env.DB.prepare("SELECT * FROM actions WHERE id = ?").bind(id).first();
+        if (!row) return errorResponse(`Action '${id}' not found`, 404);
+        return jsonResponse(rowToAction(row as Record<string, unknown>));
+      }
+
+      // List approvals
+      if (path === "/api/approvals" && request.method === "GET") {
+        const status = url.searchParams.get("status");
+        const stmt = status
+          ? env.DB.prepare("SELECT * FROM approvals WHERE status = ? ORDER BY created_at DESC").bind(status)
+          : env.DB.prepare("SELECT * FROM approvals ORDER BY created_at DESC");
+        const { results } = await stmt.all();
+        return jsonResponse((results || []).map((r) => rowToApproval(r as Record<string, unknown>)));
+      }
+
+      // Approve action
+      const approveMatch = path.match(/^\/api\/approvals\/([^/]+)\/approve$/);
+      if (approveMatch && request.method === "POST") {
+        const approvalId = decodeURIComponent(approveMatch[1]);
+        const body = (await request.json()) as {
+          reviewer_email?: string;
+          confirmation?: boolean;
+          note?: string;
+        };
+        if (!body.confirmation) {
+          return errorResponse("Explicit approval confirmation is required", 400);
+        }
+        const email = (body.reviewer_email || "").trim().toLowerCase();
+        const reviewer = AUTHORIZED_REVIEWERS[email];
+        if (!reviewer) {
+          return errorResponse(
+            `Reviewer '${body.reviewer_email}' is not authorized to approve escalated actions`,
+            403
+          );
+        }
+        const approvalRow = await env.DB.prepare("SELECT * FROM approvals WHERE id = ?")
+          .bind(approvalId)
+          .first();
+        if (!approvalRow) return errorResponse(`Approval '${approvalId}' not found`, 404);
+        const approval = rowToApproval(approvalRow as Record<string, unknown>);
+        if (approval.status !== "PENDING") {
+          return errorResponse(
+            `Approval '${approvalId}' is already ${approval.status}; replay is prohibited`,
+            409
+          );
+        }
+        if (approval.amount > reviewer.max_approval_usd) {
+          return errorResponse(
+            `Reviewer '${reviewer.name}' max approval authority is $${reviewer.max_approval_usd.toLocaleString()}`,
+            403
+          );
+        }
+        const actionRow = await env.DB.prepare("SELECT * FROM actions WHERE id = ?")
+          .bind(approval.action_id)
+          .first();
+        if (!actionRow) return errorResponse("Associated action record not found", 404);
+        const action = rowToAction(actionRow as Record<string, unknown>);
+
+        const recomputedDigest = await computeSha256Digest(action.canonical_payload);
+        if (recomputedDigest !== action.payload_digest || recomputedDigest !== approval.payload_digest) {
+          return errorResponse(
+            "Payload integrity check failed: canonical action payload does not match original SHA-256 digest",
+            409
+          );
+        }
+
+        const signature = await keys.signDigest(recomputedDigest);
+        if (!(await keys.verifyDigestSignature(recomputedDigest, signature))) {
+          return errorResponse("Ed25519 signature verification failed", 500);
+        }
+
+        const now = new Date().toISOString();
+        const receiptId = genId("RCP");
+        const approvalIdentity = `${reviewer.name} (${reviewer.role}) <${email}>`;
+
+        const updRes = await env.DB.prepare(
+          `UPDATE approvals
+           SET status = 'APPROVED',
+               reviewer_email = ?,
+               reviewer_name = ?,
+               reviewer_role = ?,
+               decision_note = ?,
+               receipt_id = ?,
+               resolved_at = ?
+           WHERE id = ? AND status = 'PENDING'`
+        )
+          .bind(
+            email,
+            reviewer.name,
+            reviewer.role,
+            body.note || "Approved after human security review",
+            receiptId,
+            now,
+            approvalId
+          )
+          .run();
+
+        if (!updRes.meta?.changes) {
+          return errorResponse(`Approval '${approvalId}' was already consumed; replay rejected`, 409);
+        }
+
+        const execResult = await executeSimulatedAdapter({
+          action_id: action.id,
+          agent_id: action.agent_id,
+          action_type: action.action_type,
+          recipient: action.recipient,
+          amount: action.amount,
+          currency: action.currency,
+          requested_operation: action.requested_operation,
+          payload_digest: recomputedDigest,
+          signature,
+        });
+
+        await env.DB.batch([
+          env.DB.prepare(
+            `INSERT INTO receipts (
+              id, action_id, approval_id, agent_id, action_type, recipient, amount, currency,
+              requested_operation, decision, triggered_rule_id, triggered_policy_id,
+              canonical_payload_json, payload_hash, signature, public_key_fingerprint,
+              approval_identity, execution_result_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).bind(
+            receiptId,
+            action.id,
+            approval.id,
+            action.agent_id,
+            action.action_type,
+            action.recipient,
+            action.amount,
+            action.currency,
+            action.requested_operation,
+            action.decision,
+            action.triggered_rule_id,
+            action.triggered_policy_id,
+            JSON.stringify(action.canonical_payload),
+            recomputedDigest,
+            signature,
+            keys.publicKeyFingerprint,
+            approvalIdentity,
+            JSON.stringify(execResult),
+            now
+          ),
+          env.DB.prepare(
+            `UPDATE actions
+             SET execution_status = 'EXECUTED_SIMULATED',
+                 execution_result_json = ?,
+                 receipt_id = ?
+             WHERE id = ?`
+          ).bind(JSON.stringify(execResult), receiptId, action.id),
+        ]);
+
+        const updatedApproval = await env.DB.prepare("SELECT * FROM approvals WHERE id = ?")
+          .bind(approvalId)
+          .first();
+        const createdReceipt = await env.DB.prepare("SELECT * FROM receipts WHERE id = ?")
+          .bind(receiptId)
+          .first();
+
+        return jsonResponse({
+          approval: rowToApproval(updatedApproval as Record<string, unknown>),
+          receipt: rowToReceipt(createdReceipt as Record<string, unknown>),
+          execution_result: execResult,
+        });
+      }
+
+      // Reject action
+      const rejectMatch = path.match(/^\/api\/approvals\/([^/]+)\/reject$/);
+      if (rejectMatch && request.method === "POST") {
+        const approvalId = decodeURIComponent(rejectMatch[1]);
+        const body = (await request.json()) as { reviewer_email?: string; reason?: string };
+        const email = (body.reviewer_email || "").trim().toLowerCase();
+        const reviewer = AUTHORIZED_REVIEWERS[email];
+        if (!reviewer) {
+          return errorResponse(
+            `Reviewer '${body.reviewer_email}' is not authorized to reject escalated actions`,
+            403
+          );
+        }
+        const reason = (body.reason || "").trim();
+        if (reason.length < 3) {
+          return errorResponse("Rejection reason must be at least 3 characters", 400);
+        }
+
+        const approvalRow = await env.DB.prepare("SELECT * FROM approvals WHERE id = ?")
+          .bind(approvalId)
+          .first();
+        if (!approvalRow) return errorResponse(`Approval '${approvalId}' not found`, 404);
+        const approval = rowToApproval(approvalRow as Record<string, unknown>);
+        if (approval.status !== "PENDING") {
+          return errorResponse(
+            `Approval '${approvalId}' is already ${approval.status}; replay is prohibited`,
+            409
+          );
+        }
+
+        const actionRow = await env.DB.prepare("SELECT * FROM actions WHERE id = ?")
+          .bind(approval.action_id)
+          .first();
+        if (!actionRow) return errorResponse("Associated action record not found", 404);
+        const action = rowToAction(actionRow as Record<string, unknown>);
+
+        const now = new Date().toISOString();
+        const receiptId = genId("RCP");
+        const approvalIdentity = `REJECTED by ${reviewer.name} (${reviewer.role}) <${email}>`;
+        const digest = await computeSha256Digest(action.canonical_payload);
+        const signature = await keys.signDigest(digest);
+
+        const updRes = await env.DB.prepare(
+          `UPDATE approvals
+           SET status = 'REJECTED',
+               reviewer_email = ?,
+               reviewer_name = ?,
+               reviewer_role = ?,
+               decision_note = ?,
+               receipt_id = ?,
+               resolved_at = ?
+           WHERE id = ? AND status = 'PENDING'`
+        )
+          .bind(email, reviewer.name, reviewer.role, reason, receiptId, now, approvalId)
+          .run();
+
+        if (!updRes.meta?.changes) {
+          return errorResponse(`Approval '${approvalId}' was already consumed; replay rejected`, 409);
+        }
+
+        const rejectionRecord = {
+          mode: "ISOLATED_SIMULATION_ADAPTER",
+          status: "REJECTED_BY_HUMAN",
+          reason,
+          rejected_by: approvalIdentity,
+          rejected_at: now,
+        };
+
+        await env.DB.batch([
+          env.DB.prepare(
+            `INSERT INTO receipts (
+              id, action_id, approval_id, agent_id, action_type, recipient, amount, currency,
+              requested_operation, decision, triggered_rule_id, triggered_policy_id,
+              canonical_payload_json, payload_hash, signature, public_key_fingerprint,
+              approval_identity, execution_result_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).bind(
+            receiptId,
+            action.id,
+            approval.id,
+            action.agent_id,
+            action.action_type,
+            action.recipient,
+            action.amount,
+            action.currency,
+            action.requested_operation,
+            action.decision,
+            action.triggered_rule_id,
+            action.triggered_policy_id,
+            JSON.stringify(action.canonical_payload),
+            digest,
+            signature,
+            keys.publicKeyFingerprint,
+            approvalIdentity,
+            JSON.stringify(rejectionRecord),
+            now
+          ),
+          env.DB.prepare(
+            `UPDATE actions
+             SET execution_status = 'REJECTED_BY_HUMAN',
+                 execution_result_json = ?,
+                 receipt_id = ?
+             WHERE id = ?`
+          ).bind(JSON.stringify(rejectionRecord), receiptId, action.id),
+        ]);
+
+        const updatedApproval = await env.DB.prepare("SELECT * FROM approvals WHERE id = ?")
+          .bind(approvalId)
+          .first();
+        const createdReceipt = await env.DB.prepare("SELECT * FROM receipts WHERE id = ?")
+          .bind(receiptId)
+          .first();
+
+        return jsonResponse({
+          approval: rowToApproval(updatedApproval as Record<string, unknown>),
+          receipt: rowToReceipt(createdReceipt as Record<string, unknown>),
+        });
+      }
+
+      // List receipts
+      if (path === "/api/receipts" && request.method === "GET") {
+        const decision = url.searchParams.get("decision");
+        const agentId = url.searchParams.get("agent_id");
+        const search = url.searchParams.get("search");
+        let sql = "SELECT * FROM receipts WHERE 1=1";
+        const binds: string[] = [];
+        if (decision) {
+          sql += " AND decision = ?";
+          binds.push(decision);
+        }
+        if (agentId) {
+          sql += " AND agent_id = ?";
+          binds.push(agentId);
+        }
+        if (search) {
+          sql += " AND (id LIKE ? OR action_id LIKE ? OR agent_id LIKE ? OR recipient LIKE ? OR payload_hash LIKE ?)";
+          const like = `%${search}%`;
+          binds.push(like, like, like, like, like);
+        }
+        sql += " ORDER BY created_at DESC";
+        const { results } = await env.DB.prepare(sql).bind(...binds).all();
+        return jsonResponse((results || []).map((r) => rowToReceipt(r as Record<string, unknown>)));
+      }
+
+      // Verify receipt
+      const verifyMatch = path.match(/^\/api\/receipts\/([^/]+)\/verify$/);
+      if (verifyMatch && request.method === "POST") {
+        const receiptId = decodeURIComponent(verifyMatch[1]);
+        const row = await env.DB.prepare("SELECT * FROM receipts WHERE id = ?")
+          .bind(receiptId)
+          .first();
+        if (!row) return errorResponse(`Receipt '${receiptId}' not found`, 404);
+        const receipt = rowToReceipt(row as Record<string, unknown>);
+
+        let submittedPayload: Record<string, unknown> | undefined;
+        try {
+          const text = await request.text();
+          if (text.trim()) {
+            const parsed = JSON.parse(text) as { payload?: Record<string, unknown> };
+            submittedPayload = parsed.payload;
+          }
+        } catch {
+          return errorResponse("Invalid JSON body", 400);
+        }
+
+        const targetPayload = submittedPayload ?? receipt.canonical_payload;
+        const computedHash = await computeSha256Digest(targetPayload);
+        const payloadIntegrityValid = computedHash === receipt.payload_hash;
+        const signatureValid = await keys.verifyDigestSignature(computedHash, receipt.signature);
+        const verified = payloadIntegrityValid && signatureValid;
+
+        const message = verified
+          ? "Cryptographic verification PASSED: canonical payload SHA-256 matches stored digest and Ed25519 signature is authentic."
+          : !payloadIntegrityValid
+          ? "TAMPERING DETECTED: Computed SHA-256 digest of payload does NOT match the stored receipt hash. Ed25519 signature verification failed for the modified payload."
+          : "SIGNATURE INVALID: Ed25519 signature does not verify against the receipt digest.";
+
+        return jsonResponse({
+          receipt_id: receipt.id,
+          verified,
+          payload_integrity_valid: payloadIntegrityValid,
+          signature_valid: signatureValid,
+          stored_hash: receipt.payload_hash,
+          computed_hash: computedHash,
+          public_key_fingerprint: receipt.public_key_fingerprint,
+          message,
+        });
+      }
+
+      // Single receipt
+      const receiptMatch = path.match(/^\/api\/receipts\/([^/]+)$/);
+      if (receiptMatch && request.method === "GET") {
+        const id = decodeURIComponent(receiptMatch[1]);
+        const row = await env.DB.prepare("SELECT * FROM receipts WHERE id = ?").bind(id).first();
+        if (!row) return errorResponse(`Receipt '${id}' not found`, 404);
+        return jsonResponse(rowToReceipt(row as Record<string, unknown>));
+      }
+
+      // Policy audit history
+      if (path === "/api/policies/audit" && request.method === "GET") {
+        const policyId = url.searchParams.get("policy_id");
+        const stmt = policyId
+          ? env.DB.prepare(
+              "SELECT * FROM policy_audit_history WHERE policy_id = ? ORDER BY created_at DESC"
+            ).bind(policyId)
+          : env.DB.prepare("SELECT * FROM policy_audit_history ORDER BY created_at DESC LIMIT 100");
+        const { results } = await stmt.all();
+        return jsonResponse(
+          (results || []).map((r) => {
+            const row = r as Record<string, unknown>;
+            return {
+              id: String(row.id),
+              policy_id: String(row.policy_id),
+              change_type: String(row.change_type),
+              changed_by: String(row.changed_by),
+              summary: String(row.summary),
+              previous_state: row.previous_state_json
+                ? JSON.parse(String(row.previous_state_json))
+                : null,
+              new_state: JSON.parse(String(row.new_state_json)),
+              created_at: String(row.created_at),
+            };
+          })
+        );
+      }
+
+      // List policies
+      if (path === "/api/policies" && request.method === "GET") {
+        return jsonResponse(await listPolicies(env.DB));
+      }
+
+      // Create policy
+      if (path === "/api/policies" && request.method === "POST") {
+        const body = (await request.json()) as Record<string, unknown>;
+        const policyId =
+          typeof body.id === "string" && body.id.trim() ? body.id.trim() : genId("POL");
+        const existing = await env.DB.prepare("SELECT id FROM policies WHERE id = ?")
+          .bind(policyId)
+          .first();
+        if (existing) return errorResponse(`Policy '${policyId}' already exists`, 409);
+
+        const autoLimit =
+          body.auto_approve_limit !== undefined && body.auto_approve_limit !== null
+            ? Number(body.auto_approve_limit)
+            : null;
+        const maxLimit =
+          body.human_approval_max_limit !== undefined && body.human_approval_max_limit !== null
+            ? Number(body.human_approval_max_limit)
+            : null;
+        if (autoLimit !== null && maxLimit !== null && autoLimit > maxLimit) {
+          return errorResponse("auto_approve_limit cannot exceed human_approval_max_limit", 400);
+        }
+
+        const now = new Date().toISOString();
+        const name = String(body.name || "").trim();
+        const description = String(body.description || "").trim();
+        if (!name || !description) return errorResponse("Name and description are required", 400);
+
+        const enabled = body.enabled !== false;
+        const enforceVendors = body.enforce_vendor_allowlist !== false;
+        const approvedVendors = Array.isArray(body.approved_vendors) ? body.approved_vendors : [];
+        const appliesTo = Array.isArray(body.applies_to_action_types)
+          ? body.applies_to_action_types
+          : [];
+        const humanActions = Array.isArray(body.require_human_for_actions)
+          ? body.require_human_for_actions
+          : [];
+        const restrictedOps = Array.isArray(body.restricted_operations)
+          ? body.restricted_operations
+          : [];
+        const updatedBy = String(body.updated_by || "secops-admin@actionproof.demo");
+
+        await env.DB.prepare(
+          `INSERT INTO policies (
+            id, name, description, enabled, auto_approve_limit, human_approval_max_limit,
+            enforce_vendor_allowlist, approved_vendors_json, applies_to_action_types_json,
+            require_human_for_actions_json, restricted_operations_json, version, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+        )
+          .bind(
+            policyId,
+            name,
+            description,
+            enabled ? 1 : 0,
+            autoLimit,
+            maxLimit,
+            enforceVendors ? 1 : 0,
+            JSON.stringify(approvedVendors),
+            JSON.stringify(appliesTo),
+            JSON.stringify(humanActions),
+            JSON.stringify(restrictedOps),
+            now,
+            now
+          )
+          .run();
+
+        const createdRow = await env.DB.prepare("SELECT * FROM policies WHERE id = ?")
+          .bind(policyId)
+          .first();
+        const created = rowToPolicy(createdRow as Record<string, unknown>);
+
+        await env.DB.prepare(
+          `INSERT INTO policy_audit_history (
+            id, policy_id, change_type, changed_by, summary, previous_state_json, new_state_json, created_at
+          ) VALUES (?, ?, 'CREATED', ?, ?, NULL, ?, ?)`
+        )
+          .bind(
+            genId("PAUD"),
+            policyId,
+            updatedBy,
+            `Created policy ${policyId} (${created.name})`,
+            JSON.stringify(created),
+            now
+          )
+          .run();
+
+        return jsonResponse(created, 201);
+      }
+
+      // Update policy
+      const policyMatch = path.match(/^\/api\/policies\/([^/]+)$/);
+      if (policyMatch && request.method === "PUT") {
+        const policyId = decodeURIComponent(policyMatch[1]);
+        const existingRow = await env.DB.prepare("SELECT * FROM policies WHERE id = ?")
+          .bind(policyId)
+          .first();
+        if (!existingRow) return errorResponse(`Policy '${policyId}' not found`, 404);
+        const existing = rowToPolicy(existingRow as Record<string, unknown>);
+        const body = (await request.json()) as Record<string, unknown>;
+
+        const newAuto =
+          "auto_approve_limit" in body
+            ? body.auto_approve_limit === null
+              ? null
+              : Number(body.auto_approve_limit)
+            : existing.auto_approve_limit;
+        const newMax =
+          "human_approval_max_limit" in body
+            ? body.human_approval_max_limit === null
+              ? null
+              : Number(body.human_approval_max_limit)
+            : existing.human_approval_max_limit;
+        if (newAuto !== null && newMax !== null && newAuto > newMax) {
+          return errorResponse("auto_approve_limit cannot exceed human_approval_max_limit", 400);
+        }
+
+        const newName = typeof body.name === "string" ? body.name : existing.name;
+        const newDesc =
+          typeof body.description === "string" ? body.description : existing.description;
+        const newEnabled = typeof body.enabled === "boolean" ? body.enabled : existing.enabled;
+        const newEnforceV =
+          typeof body.enforce_vendor_allowlist === "boolean"
+            ? body.enforce_vendor_allowlist
+            : existing.enforce_vendor_allowlist;
+        const newVendors = Array.isArray(body.approved_vendors)
+          ? (body.approved_vendors as string[])
+          : existing.approved_vendors;
+        const newActions = Array.isArray(body.applies_to_action_types)
+          ? (body.applies_to_action_types as string[])
+          : existing.applies_to_action_types;
+        const newHuman = Array.isArray(body.require_human_for_actions)
+          ? (body.require_human_for_actions as string[])
+          : existing.require_human_for_actions;
+        const newRestricted = Array.isArray(body.restricted_operations)
+          ? (body.restricted_operations as string[])
+          : existing.restricted_operations;
+        const newVersion = existing.version + 1;
+        const now = new Date().toISOString();
+
+        await env.DB.prepare(
+          `UPDATE policies
+           SET name = ?, description = ?, enabled = ?, auto_approve_limit = ?,
+               human_approval_max_limit = ?, enforce_vendor_allowlist = ?,
+               approved_vendors_json = ?, applies_to_action_types_json = ?,
+               require_human_for_actions_json = ?, restricted_operations_json = ?,
+               version = ?, updated_at = ?
+           WHERE id = ?`
+        )
+          .bind(
+            newName,
+            newDesc,
+            newEnabled ? 1 : 0,
+            newAuto,
+            newMax,
+            newEnforceV ? 1 : 0,
+            JSON.stringify(newVendors),
+            JSON.stringify(newActions),
+            JSON.stringify(newHuman),
+            JSON.stringify(newRestricted),
+            newVersion,
+            now,
+            policyId
+          )
+          .run();
+
+        const updatedRow = await env.DB.prepare("SELECT * FROM policies WHERE id = ?")
+          .bind(policyId)
+          .first();
+        const updated = rowToPolicy(updatedRow as Record<string, unknown>);
+
+        const changes: string[] = [];
+        if (existing.enabled !== updated.enabled) changes.push(`enabled=${updated.enabled}`);
+        if (existing.auto_approve_limit !== updated.auto_approve_limit)
+          changes.push(`auto_limit=${updated.auto_approve_limit}`);
+        if (existing.human_approval_max_limit !== updated.human_approval_max_limit)
+          changes.push(`max_limit=${updated.human_approval_max_limit}`);
+        if (JSON.stringify(existing.approved_vendors) !== JSON.stringify(updated.approved_vendors))
+          changes.push(`vendors(${updated.approved_vendors.length})`);
+        if (
+          JSON.stringify(existing.restricted_operations) !==
+          JSON.stringify(updated.restricted_operations)
+        )
+          changes.push(`restricted_ops(${updated.restricted_operations.length})`);
+
+        const summary =
+          `Updated policy ${policyId} v${updated.version}` +
+          (changes.length ? `: ${changes.join(", ")}` : "");
+
+        await env.DB.prepare(
+          `INSERT INTO policy_audit_history (
+            id, policy_id, change_type, changed_by, summary, previous_state_json, new_state_json, created_at
+          ) VALUES (?, ?, 'UPDATED', ?, ?, ?, ?, ?)`
+        )
+          .bind(
+            genId("PAUD"),
+            policyId,
+            String(body.updated_by || "secops-admin@actionproof.demo"),
+            summary,
+            JSON.stringify(existing),
+            JSON.stringify(updated),
+            now
+          )
+          .run();
+
+        return jsonResponse(updated);
+      }
+
+      // List agents
+      if (path === "/api/agents" && request.method === "GET") {
+        return jsonResponse(await listAgents(env.DB));
+      }
+
+      // Create agent
+      if (path === "/api/agents" && request.method === "POST") {
+        const body = (await request.json()) as Record<string, unknown>;
+        const id = String(body.id || "").trim();
+        const name = String(body.name || "").trim();
+        const role = String(body.role || "").trim();
+        if (!id || !name || !role) {
+          return errorResponse("id, name, and role are required", 400);
+        }
+        if (await getAgent(env.DB, id)) {
+          return errorResponse(`Agent '${id}' already exists`, 409);
+        }
+        const status = body.status === "disabled" ? "disabled" : "active";
+        const allowed = Array.isArray(body.allowed_action_types) ? body.allowed_action_types : [];
+        const assoc = Array.isArray(body.associated_policies) ? body.associated_policies : [];
+        const now = new Date().toISOString();
+
+        await env.DB.prepare(
+          `INSERT INTO agents (
+            id, name, role, status, allowed_action_types_json, associated_policies_json, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+          .bind(id, name, role, status, JSON.stringify(allowed), JSON.stringify(assoc), now, now)
+          .run();
+
+        return jsonResponse(await getAgent(env.DB, id), 201);
+      }
+
+      // Update agent
+      const agentMatch = path.match(/^\/api\/agents\/([^/]+)$/);
+      if (agentMatch && request.method === "PUT") {
+        const id = decodeURIComponent(agentMatch[1]);
+        const existing = await getAgent(env.DB, id);
+        if (!existing) return errorResponse(`Agent '${id}' not found`, 404);
+        const body = (await request.json()) as Record<string, unknown>;
+        const now = new Date().toISOString();
+
+        await env.DB.prepare(
+          `UPDATE agents
+           SET name = ?, role = ?, status = ?, allowed_action_types_json = ?, associated_policies_json = ?, updated_at = ?
+           WHERE id = ?`
+        )
+          .bind(
+            typeof body.name === "string" ? body.name : existing.name,
+            typeof body.role === "string" ? body.role : existing.role,
+            body.status === "disabled" || body.status === "active" ? body.status : existing.status,
+            JSON.stringify(
+              Array.isArray(body.allowed_action_types)
+                ? body.allowed_action_types
+                : existing.allowed_action_types
+            ),
+            JSON.stringify(
+              Array.isArray(body.associated_policies)
+                ? body.associated_policies
+                : existing.associated_policies
+            ),
+            now,
+            id
+          )
+          .run();
+
+        return jsonResponse(await getAgent(env.DB, id));
+      }
+
+      return errorResponse(`Route not found: ${request.method} ${path}`, 404);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Internal server error";
+      const status = msg.includes("Field '") || msg.includes("Invalid JSON") ? 400 : 500;
+      return errorResponse(msg, status);
+    }
+  },
+};
