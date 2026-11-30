@@ -6,7 +6,7 @@ import sqlite3
 
 from fastapi import APIRouter, Depends
 
-from app.config import AUTHORIZED_REVIEWERS
+from app.auth import CORPORATE_USERS, CorporateUser, get_current_user
 from app.crypto.signing import Ed25519KeyManager
 from app.database import repositories as repo
 from app.deps import get_db, get_key_manager
@@ -16,7 +16,10 @@ router = APIRouter(tags=["dashboard"])
 
 
 @router.get("/api/dashboard/stats", response_model=DashboardStatsResponse)
-def dashboard_stats(conn: sqlite3.Connection = Depends(get_db)) -> DashboardStatsResponse:
+def dashboard_stats(
+    conn: sqlite3.Connection = Depends(get_db),
+    _user: CorporateUser = Depends(get_current_user),
+) -> DashboardStatsResponse:
     return repo.get_dashboard_stats(conn)
 
 
@@ -32,14 +35,15 @@ def get_public_key(key_manager: Ed25519KeyManager = Depends(get_key_manager)) ->
 
 
 @router.get("/api/reviewers")
-def list_authorized_reviewers() -> list[dict]:
-    """List authorized human reviewers for the MVP approval center."""
+def list_authorized_reviewers(_user: CorporateUser = Depends(get_current_user)) -> list[dict]:
+    """List corporate reviewers authorized to decide on escalated actions."""
     return [
         {
-            "email": email,
-            "name": info["name"],
-            "role": info["role"],
-            "max_approval_usd": info["max_approval_usd"],
+            "email": u.email,
+            "name": u.name,
+            "role": u.role_label,
+            "max_approval_usd": u.max_approval_usd,
         }
-        for email, info in AUTHORIZED_REVIEWERS.items()
+        for u in CORPORATE_USERS.values()
+        if "approvals:decide" in u.permissions
     ]

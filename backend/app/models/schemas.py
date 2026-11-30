@@ -130,13 +130,13 @@ class ApprovalRecord(BaseModel):
 
 
 class ApproveRequest(BaseModel):
-    reviewer_email: str = Field(..., min_length=3, max_length=200)
+    reviewer_email: Optional[str] = Field(default=None, max_length=200)
     confirmation: bool = Field(..., description="Must be explicitly true to confirm approval")
     note: Optional[str] = Field(default=None, max_length=500)
 
 
 class RejectRequest(BaseModel):
-    reviewer_email: str = Field(..., min_length=3, max_length=200)
+    reviewer_email: Optional[str] = Field(default=None, max_length=200)
     reason: str = Field(..., min_length=3, max_length=500)
 
 

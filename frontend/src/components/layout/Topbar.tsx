@@ -1,11 +1,13 @@
-import { KeyRound, Menu, RefreshCw, Shield } from "lucide-react";
+import { KeyRound, LogOut, Menu, RefreshCw, Shield, UserCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { PublicKeyInfo } from "@/lib/api";
+import type { CorporateUser, PublicKeyInfo } from "@/lib/api";
 
 interface TopbarProps {
   title: string;
   subtitle: string;
   publicKey: PublicKeyInfo | null;
+  currentUser: CorporateUser;
+  onLogout: () => void;
   onOpenMobileMenu: () => void;
   onRefresh: () => void;
   refreshing: boolean;
@@ -15,6 +17,8 @@ export function Topbar({
   title,
   subtitle,
   publicKey,
+  currentUser,
+  onLogout,
   onOpenMobileMenu,
   onRefresh,
   refreshing,
@@ -37,24 +41,37 @@ export function Topbar({
         </div>
       </div>
 
-      <div className="flex items-center gap-2.5">
+      <div className="flex flex-wrap items-center gap-2">
         {publicKey && (
           <div
             title={`Ed25519 Public Key Fingerprint: ${publicKey.fingerprint}`}
-            className="hidden md:flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#0d0d15] px-2.5 py-1.5 text-[11px] text-zinc-300"
+            className="hidden xl:flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#0d0d15] px-2.5 py-1.5 text-[11px] text-zinc-300"
           >
             <KeyRound className="h-3.5 w-3.5 text-violet-400" />
-            <span className="text-zinc-500">Ed25519 Key:</span>
             <span className="font-mono text-violet-300">{publicKey.fingerprint}</span>
           </div>
         )}
-        <div className="hidden sm:flex items-center gap-1.5 rounded-lg border border-violet-500/25 bg-violet-950/20 px-2.5 py-1.5 text-[11px] text-violet-200">
+        <div className="hidden md:flex items-center gap-1.5 rounded-lg border border-violet-500/25 bg-violet-950/20 px-2.5 py-1.5 text-[11px] text-violet-200">
           <Shield className="h-3.5 w-3.5 text-violet-400" />
-          <span>Isolated Simulation Adapter</span>
+          <span>Simulation Adapter</span>
         </div>
+
+        <div className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-[#0d0d16] px-2.5 py-1 text-xs">
+          <UserCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+          <div className="leading-tight">
+            <div className="font-medium text-white">{currentUser.name}</div>
+            <div className="text-[10px] text-violet-300">{currentUser.role_label}</div>
+          </div>
+        </div>
+
         <Button variant="secondary" size="sm" onClick={onRefresh} disabled={refreshing}>
           <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
           <span className="hidden sm:inline">Refresh</span>
+        </Button>
+
+        <Button variant="outline" size="sm" onClick={onLogout} title="Switch corporate account">
+          <LogOut className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">Switch Role</span>
         </Button>
       </div>
     </header>

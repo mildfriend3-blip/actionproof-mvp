@@ -1,4 +1,4 @@
-"""Human Approval Center endpoints with integrity check, Ed25519 signing, and replay protection."""
+"""Human Approval Center endpoints with RBAC, integrity check, Ed25519 signing, and replay protection."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from app.config import AUTHORIZED_REVIEWERS
+from app.auth import CorporateUser, get_current_user, require_permission
 from app.crypto.signing import Ed25519KeyManager, compute_sha256_digest
 from app.database import repositories as repo
 from app.deps import get_db, get_key_manager
@@ -29,6 +29,7 @@ router = APIRouter(prefix="/api/approvals", tags=["approvals"])
 def list_approvals(
     status: Optional[str] = Query(default=None),
     conn: sqlite3.Connection = Depends(get_db),
+    _user: CorporateUser = Depends(get_current_user),
 ) -> list[ApprovalRecord]:
     return repo.list_approvals(conn, status=status)
 
@@ -39,25 +40,11 @@ def approve_action(
     body: ApproveRequest,
     conn: sqlite3.Connection = Depends(get_db),
     key_manager: Ed25519KeyManager = Depends(get_key_manager),
+    user: CorporateUser = Depends(require_permission("approvals:decide")),
 ) -> dict:
-    """Approve a pending high-risk action:
-    1. Authorize reviewer identity.
-    2. Require explicit confirmation.
-    3. Enforce single-use approval record (prevent replay).
-    4. Verify original request payload has not changed & verify SHA-256 digest.
-    5. Sign exact digest with server-side Ed25519 private key.
-    6. Verify signature independently.
-    7. Mark approval completed, record append-only receipt, and execute via isolated simulation adapter.
-    """
+    """Approve a pending high-risk action using the verified authenticated corporate reviewer."""
     if not body.confirmation:
         raise HTTPException(status_code=400, detail="Explicit approval confirmation is required")
-
-    reviewer = AUTHORIZED_REVIEWERS.get(body.reviewer_email.strip().lower())
-    if reviewer is None:
-        raise HTTPException(
-            status_code=403,
-            detail=f"Reviewer '{body.reviewer_email}' is not authorized to approve escalated actions",
-        )
 
     approval = repo.get_approval(conn, approval_id)
     if approval is None:
@@ -69,12 +56,12 @@ def approve_action(
             detail=f"Approval '{approval_id}' is already {approval.status.value}; replay is prohibited",
         )
 
-    if approval.amount > reviewer["max_approval_usd"]:
+    if approval.amount > user.max_approval_usd:
         raise HTTPException(
             status_code=403,
             detail=(
-                f"Reviewer '{reviewer['name']}' max approval authority is "
-                f"${reviewer['max_approval_usd']:,.2f}"
+                f"Role '{user.role_label}' ({user.department}) max approval authority is "
+                f"${user.max_approval_usd:,.2f}. Escalate to CFO or CISO."
             ),
         )
 
@@ -82,7 +69,7 @@ def approve_action(
     if action is None:
         raise HTTPException(status_code=404, detail="Associated action record not found")
 
-    # Steps 1 & 2: Verify original request has not changed and verify payload digest
+    # Verify original request has not changed and verify payload digest
     recomputed_digest = compute_sha256_digest(action.canonical_payload)
     if recomputed_digest != action.payload_digest or recomputed_digest != approval.payload_digest:
         raise HTTPException(
@@ -90,18 +77,18 @@ def approve_action(
             detail="Payload integrity check failed: canonical action payload does not match original SHA-256 digest",
         )
 
-    # Step 3: Sign the exact digest using server-side Ed25519 private key
+    # Sign the exact digest using server-side Ed25519 private key
     signature = key_manager.sign_digest(recomputed_digest)
 
-    # Step 4: Verify signature before executing
+    # Verify signature before executing
     if not key_manager.verify_digest_signature(recomputed_digest, signature):
         raise HTTPException(status_code=500, detail="Ed25519 signature verification failed")
 
     now = datetime.now(timezone.utc).isoformat()
     receipt_id = f"RCP-{uuid.uuid4().hex[:8].upper()}"
-    approval_identity = f"{reviewer['name']} ({reviewer['role']}) <{body.reviewer_email.strip().lower()}>"
+    approval_identity = f"{user.name} ({user.role_label}) <{user.email}>"
 
-    # Step 5: Atomic single-use transition (prevents concurrent replay)
+    # Atomic single-use transition (prevents concurrent replay)
     cursor = conn.execute(
         """
         UPDATE approvals
@@ -115,10 +102,10 @@ def approve_action(
         WHERE id = ? AND status = 'PENDING'
         """,
         (
-            body.reviewer_email.strip().lower(),
-            reviewer["name"],
-            reviewer["role"],
-            body.note or "Approved after human security review",
+            user.email,
+            user.name,
+            user.role_label,
+            body.note or f"Approved by {user.role_label}",
             receipt_id,
             now,
             approval_id,
@@ -131,7 +118,6 @@ def approve_action(
             detail=f"Approval '{approval_id}' was already consumed; replay rejected",
         )
 
-    # Step 7: Execute ONLY through isolated simulated execution adapter
     exec_result = execute_simulated_action(
         action_id=action.id,
         agent_id=action.agent_id,
@@ -144,7 +130,6 @@ def approve_action(
         signature=signature,
     )
 
-    # Step 6: Record result in append-only receipt ledger
     conn.execute(
         """
         INSERT INTO receipts (
@@ -204,15 +189,9 @@ def reject_action(
     body: RejectRequest,
     conn: sqlite3.Connection = Depends(get_db),
     key_manager: Ed25519KeyManager = Depends(get_key_manager),
+    user: CorporateUser = Depends(require_permission("approvals:decide")),
 ) -> dict:
-    """Reject a pending approval request, record reason and tamper-evident receipt, and never execute."""
-    reviewer = AUTHORIZED_REVIEWERS.get(body.reviewer_email.strip().lower())
-    if reviewer is None:
-        raise HTTPException(
-            status_code=403,
-            detail=f"Reviewer '{body.reviewer_email}' is not authorized to reject escalated actions",
-        )
-
+    """Reject a pending approval request using authenticated corporate reviewer identity."""
     approval = repo.get_approval(conn, approval_id)
     if approval is None:
         raise HTTPException(status_code=404, detail=f"Approval '{approval_id}' not found")
@@ -229,7 +208,7 @@ def reject_action(
 
     now = datetime.now(timezone.utc).isoformat()
     receipt_id = f"RCP-{uuid.uuid4().hex[:8].upper()}"
-    approval_identity = f"REJECTED by {reviewer['name']} ({reviewer['role']}) <{body.reviewer_email.strip().lower()}>"
+    approval_identity = f"REJECTED by {user.name} ({user.role_label}) <{user.email}>"
     digest = compute_sha256_digest(action.canonical_payload)
     signature = key_manager.sign_digest(digest)
 
@@ -246,9 +225,9 @@ def reject_action(
         WHERE id = ? AND status = 'PENDING'
         """,
         (
-            body.reviewer_email.strip().lower(),
-            reviewer["name"],
-            reviewer["role"],
+            user.email,
+            user.name,
+            user.role_label,
             body.reason,
             receipt_id,
             now,

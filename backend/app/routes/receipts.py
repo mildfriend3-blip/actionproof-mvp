@@ -7,6 +7,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from app.auth import CorporateUser, require_permission
 from app.crypto.signing import Ed25519KeyManager, compute_sha256_digest
 from app.database import repositories as repo
 from app.deps import get_db, get_key_manager
@@ -25,6 +26,7 @@ def list_receipts(
     agent_id: Optional[str] = Query(default=None),
     search: Optional[str] = Query(default=None),
     conn: sqlite3.Connection = Depends(get_db),
+    _user: CorporateUser = Depends(require_permission("receipts:read")),
 ) -> list[ReceiptRecord]:
     return repo.list_receipts(conn, decision=decision, agent_id=agent_id, search=search)
 
@@ -33,6 +35,7 @@ def list_receipts(
 def get_receipt(
     receipt_id: str,
     conn: sqlite3.Connection = Depends(get_db),
+    _user: CorporateUser = Depends(require_permission("receipts:read")),
 ) -> ReceiptRecord:
     receipt = repo.get_receipt(conn, receipt_id)
     if receipt is None:
@@ -46,6 +49,7 @@ def verify_receipt(
     body: Optional[ReceiptVerifyRequest] = None,
     conn: sqlite3.Connection = Depends(get_db),
     key_manager: Ed25519KeyManager = Depends(get_key_manager),
+    _user: CorporateUser = Depends(require_permission("receipts:verify")),
 ) -> ReceiptVerifyResponse:
     """Verify SHA-256 payload integrity and Ed25519 digital signature for a receipt.
 

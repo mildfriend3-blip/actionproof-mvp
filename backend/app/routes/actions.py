@@ -10,6 +10,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from app.auth import CorporateUser, require_permission
 from app.crypto.signing import (
     Ed25519KeyManager,
     build_action_canonical_payload,
@@ -34,6 +35,7 @@ router = APIRouter(prefix="/api/actions", tags=["actions"])
 def evaluate_action(
     proposal: ActionProposalRequest,
     conn: sqlite3.Connection = Depends(get_db),
+    _user: CorporateUser = Depends(require_permission("actions:propose")),
 ) -> EvaluateResponse:
     """Dry-run deterministic policy evaluation and SHA-256 payload binding without persistence."""
     agent = repo.get_agent(conn, proposal.agent_id)
@@ -64,6 +66,7 @@ def submit_action(
     proposal: ActionProposalRequest,
     conn: sqlite3.Connection = Depends(get_db),
     key_manager: Ed25519KeyManager = Depends(get_key_manager),
+    _user: CorporateUser = Depends(require_permission("actions:propose")),
 ) -> SubmitActionResponse:
     """Evaluate an AI agent action server-side, bind SHA-256 digest, and route to execution, approval, or block."""
     agent = repo.get_agent(conn, proposal.agent_id)
@@ -265,6 +268,7 @@ def get_actions(
     agent_id: Optional[str] = Query(default=None),
     search: Optional[str] = Query(default=None),
     conn: sqlite3.Connection = Depends(get_db),
+    _user: CorporateUser = Depends(require_permission("actions:read")),
 ) -> list[ActionRecord]:
     return repo.list_actions(conn, decision=decision, agent_id=agent_id, search=search)
 
@@ -273,6 +277,7 @@ def get_actions(
 def get_action_detail(
     action_id: str,
     conn: sqlite3.Connection = Depends(get_db),
+    _user: CorporateUser = Depends(require_permission("actions:read")),
 ) -> ActionRecord:
     action = repo.get_action(conn, action_id)
     if action is None:

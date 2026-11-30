@@ -210,14 +210,62 @@ export interface PublicKeyInfo {
   public_key_pem: string;
 }
 
+export interface CorporateUser {
+  id: string;
+  email: string;
+  name: string;
+  role: "cfo" | "accounts_dept" | "security_admin" | "technical_ops" | "employee";
+  role_label: string;
+  department: string;
+  max_approval_usd: number;
+  permissions: string[];
+  description: string;
+}
+
+export interface DemoPersona extends CorporateUser {
+  demo_passcode: string;
+}
+
+export interface LoginResponse {
+  access_token: string;
+  token_type: string;
+  user: CorporateUser;
+}
+
+const TOKEN_STORAGE_KEY = "actionproof_session_token";
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(fn: () => void) {
+  unauthorizedHandler = fn;
+}
+
+export function getAuthToken(): string | null {
+  return localStorage.getItem(TOKEN_STORAGE_KEY);
+}
+
+export function setAuthToken(token: string): void {
+  localStorage.setItem(TOKEN_STORAGE_KEY, token);
+}
+
+export function clearAuthToken(): void {
+  localStorage.removeItem(TOKEN_STORAGE_KEY);
+}
+
 async function apiRequest<T>(path: string, options?: RequestInit): Promise<T> {
+  const token = getAuthToken();
   const res = await fetch(path, {
     headers: {
       "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options?.headers || {}),
     },
     ...options,
   });
+
+  if (res.status === 401 && path !== "/api/auth/login") {
+    clearAuthToken();
+    unauthorizedHandler?.();
+  }
 
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
@@ -237,6 +285,14 @@ async function apiRequest<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  listPersonas: () => apiRequest<DemoPersona[]>("/api/auth/personas"),
+  login: (email: string, password: string) =>
+    apiRequest<LoginResponse>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+  getMe: () => apiRequest<CorporateUser>("/api/auth/me"),
+
   getDashboardStats: () => apiRequest<DashboardStatsResponse>("/api/dashboard/stats"),
   getPublicKey: () => apiRequest<PublicKeyInfo>("/api/crypto/public-key"),
   getReviewers: () => apiRequest<ReviewerInfo[]>("/api/reviewers"),
@@ -265,12 +321,12 @@ export const api = {
     const suffix = status ? `?status=${encodeURIComponent(status)}` : "";
     return apiRequest<ApprovalRecord[]>(`/api/approvals${suffix}`);
   },
-  approveRequest: (id: string, body: { reviewer_email: string; confirmation: boolean; note?: string }) =>
+  approveRequest: (id: string, body: { confirmation: boolean; note?: string }) =>
     apiRequest<{ approval: ApprovalRecord; receipt: ReceiptRecord; execution_result: Record<string, unknown> }>(
       `/api/approvals/${encodeURIComponent(id)}/approve`,
       { method: "POST", body: JSON.stringify(body) }
     ),
-  rejectRequest: (id: string, body: { reviewer_email: string; reason: string }) =>
+  rejectRequest: (id: string, body: { reason: string }) =>
     apiRequest<{ approval: ApprovalRecord; receipt: ReceiptRecord }>(
       `/api/approvals/${encodeURIComponent(id)}/reject`,
       { method: "POST", body: JSON.stringify(body) }

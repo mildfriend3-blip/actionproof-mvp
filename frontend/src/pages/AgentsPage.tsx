@@ -12,11 +12,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
-import { api, type AgentRecord, type AgentStatus, type PolicyRecord } from "@/lib/api";
+import { api, type AgentRecord, type AgentStatus, type CorporateUser, type PolicyRecord } from "@/lib/api";
 
 interface AgentsPageProps {
   agents: AgentRecord[];
   policies: PolicyRecord[];
+  currentUser: CorporateUser;
   onUpdated: () => void;
 }
 
@@ -28,8 +29,9 @@ const ACTION_OPTIONS = [
   "Data deletion",
 ];
 
-export function AgentsPage({ agents, policies, onUpdated }: AgentsPageProps) {
+export function AgentsPage({ agents, policies, currentUser, onUpdated }: AgentsPageProps) {
   const { toast } = useToast();
+  const canEditAgents = currentUser.permissions.includes("agents:write");
   const [search, setSearch] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<AgentRecord | null>(null);
@@ -161,7 +163,7 @@ export function AgentsPage({ agents, policies, onUpdated }: AgentsPageProps) {
                 className="pl-8 h-8 text-xs"
               />
             </div>
-            <Button size="sm" onClick={openCreate}>
+            <Button size="sm" onClick={openCreate} disabled={!canEditAgents} title={!canEditAgents ? "Requires Technical Engineering, CISO, or CFO role" : undefined}>
               <Plus className="h-4 w-4" />
               Register Agent
             </Button>
@@ -219,13 +221,14 @@ export function AgentsPage({ agents, policies, onUpdated }: AgentsPageProps) {
                     </td>
                     <td className="py-3.5 text-right">
                       <div className="inline-flex items-center gap-1.5">
-                        <Button size="sm" variant="secondary" onClick={() => openEdit(a)}>
+                        <Button size="sm" variant="secondary" onClick={() => openEdit(a)} disabled={!canEditAgents}>
                           <Edit3 className="h-3.5 w-3.5" />
                           Edit
                         </Button>
                         <Button
                           size="sm"
                           variant={a.status === "active" ? "destructive" : "success"}
+                          disabled={!canEditAgents}
                           onClick={() => handleToggleStatus(a)}
                         >
                           <Power className="h-3.5 w-3.5" />

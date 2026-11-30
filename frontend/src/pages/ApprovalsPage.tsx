@@ -19,21 +19,18 @@ import {
 } from "@/components/ui/dialog";
 import { ApprovalStatusBadge } from "@/components/StatusBadge";
 import { useToast } from "@/components/ui/toast";
-import { api, type ApprovalRecord, type ReviewerInfo } from "@/lib/api";
+import { api, type ApprovalRecord, type CorporateUser } from "@/lib/api";
 import { formatCurrency, formatTimestamp } from "@/lib/utils";
 
 interface ApprovalsPageProps {
   approvals: ApprovalRecord[];
-  reviewers: ReviewerInfo[];
+  currentUser: CorporateUser;
   onResolved: () => void;
 }
 
-export function ApprovalsPage({ approvals, reviewers, onResolved }: ApprovalsPageProps) {
+export function ApprovalsPage({ approvals, currentUser, onResolved }: ApprovalsPageProps) {
   const { toast } = useToast();
   const [statusFilter, setStatusFilter] = useState<string>("PENDING");
-  const [selectedReviewer, setSelectedReviewer] = useState<string>(
-    reviewers[0]?.email || "elena.vance@actionproof.demo"
-  );
 
   const [approveTarget, setApproveTarget] = useState<ApprovalRecord | null>(null);
   const [approveNote, setApproveNote] = useState("");
@@ -43,13 +40,12 @@ export function ApprovalsPage({ approvals, reviewers, onResolved }: ApprovalsPag
   const [rejectReason, setRejectReason] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const canDecide = currentUser.permissions.includes("approvals:decide");
+
   const filtered = useMemo(() => {
     if (statusFilter === "ALL") return approvals;
     return approvals.filter((a) => a.status === statusFilter);
   }, [approvals, statusFilter]);
-
-  const activeReviewer =
-    reviewers.find((r) => r.email === selectedReviewer) || reviewers[0];
 
   const handleConfirmApprove = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,7 +53,6 @@ export function ApprovalsPage({ approvals, reviewers, onResolved }: ApprovalsPag
     setBusy(true);
     try {
       const res = await api.approveRequest(approveTarget.id, {
-        reviewer_email: activeReviewer?.email || selectedReviewer,
         confirmation: true,
         note: approveNote || undefined,
       });
@@ -87,7 +82,6 @@ export function ApprovalsPage({ approvals, reviewers, onResolved }: ApprovalsPag
     setBusy(true);
     try {
       const res = await api.rejectRequest(rejectTarget.id, {
-        reviewer_email: activeReviewer?.email || selectedReviewer,
         reason: rejectReason,
       });
       toast({
@@ -113,7 +107,7 @@ export function ApprovalsPage({ approvals, reviewers, onResolved }: ApprovalsPag
 
   return (
     <div className="space-y-6">
-      {/* Reviewer Identity & Controls Bar */}
+      {/* Authenticated Reviewer Authority Bar */}
       <Card>
         <CardContent className="flex flex-wrap items-center justify-between gap-4 p-4">
           <div className="flex items-center gap-3">
@@ -125,48 +119,46 @@ export function ApprovalsPage({ approvals, reviewers, onResolved }: ApprovalsPag
                 Human Approval Center ({pendingCount} Pending)
               </div>
               <div className="text-xs text-zinc-400">
-                Escalated actions remain blocked from execution until cryptographically approved via Ed25519.
+                Signed in as <strong className="text-zinc-200">{currentUser.name}</strong> ({currentUser.role_label}) •{" "}
+                {canDecide ? (
+                  <span className="text-emerald-400">
+                    Approval Authority: up to {formatCurrency(currentUser.max_approval_usd)}
+                  </span>
+                ) : (
+                  <span className="text-amber-300">
+                    Read-Only (Separation of Duties: {currentUser.department} cannot approve/reject)
+                  </span>
+                )}
               </div>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2">
-              <Label htmlFor="reviewer-select" className="whitespace-nowrap text-zinc-400">
-                Active Demo Reviewer:
-              </Label>
-              <select
-                id="reviewer-select"
-                value={activeReviewer?.email || selectedReviewer}
-                onChange={(e) => setSelectedReviewer(e.target.value)}
-                className="h-8 rounded-lg border border-zinc-800 bg-[#09090f] px-2.5 text-xs text-zinc-100"
+          <div className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#09090f] p-1">
+            {(["PENDING", "APPROVED", "REJECTED", "ALL"] as const).map((tab) => (
+              <button
+                key={tab}
+                onClick={() => setStatusFilter(tab)}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors ${
+                  statusFilter === tab
+                    ? "bg-violet-600/30 text-violet-200"
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
               >
-                {reviewers.map((r) => (
-                  <option key={r.email} value={r.email}>
-                    {r.name} — {r.role} (up to {formatCurrency(r.max_approval_usd)})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#09090f] p-1">
-              {(["PENDING", "APPROVED", "REJECTED", "ALL"] as const).map((tab) => (
-                <button
-                  key={tab}
-                  onClick={() => setStatusFilter(tab)}
-                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors ${
-                    statusFilter === tab
-                      ? "bg-violet-600/30 text-violet-200"
-                      : "text-zinc-400 hover:text-zinc-200"
-                  }`}
-                >
-                  {tab}
-                </button>
-              ))}
-            </div>
+                {tab}
+              </button>
+            ))}
           </div>
         </CardContent>
       </Card>
+
+      {!canDecide && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-950/15 px-4 py-3 text-xs text-amber-200 flex items-center gap-2.5">
+          <Lock className="h-4 w-4 text-amber-400 shrink-0" />
+          <span>
+            <strong>RBAC Separation of Duties Active:</strong> Only <strong>CFO</strong>, <strong>Accounts Department</strong> (up to $100,000), or <strong>CISO</strong> can approve or reject escalated actions. Switch role in the top bar to test approval sign-off.
+          </span>
+        </div>
+      )}
 
       {/* Queue List */}
       {filtered.length === 0 ? (
@@ -181,104 +173,116 @@ export function ApprovalsPage({ approvals, reviewers, onResolved }: ApprovalsPag
         </Card>
       ) : (
         <div className="grid grid-cols-1 gap-4">
-          {filtered.map((item) => (
-            <Card key={item.id} className="overflow-hidden">
-              <div className="flex flex-col justify-between gap-4 p-5 lg:flex-row lg:items-center">
-                <div className="space-y-2.5 flex-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <span className="font-mono text-sm font-bold text-violet-300">{item.id}</span>
-                    <ApprovalStatusBadge status={item.status} />
-                    <span className="font-mono text-xs text-zinc-400">
-                      Action: {item.action_id}
-                    </span>
-                    <span className="text-xs text-zinc-500">
-                      • {formatTimestamp(item.created_at)}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-4 text-xs">
-                    <div>
-                      <span className="text-zinc-500">Agent:</span>{" "}
-                      <span className="font-mono text-zinc-200">{item.agent_id}</span>
-                    </div>
-                    <div>
-                      <span className="text-zinc-500">Action:</span>{" "}
-                      <span className="text-zinc-200">{item.action_type}</span>
-                    </div>
-                    <div>
-                      <span className="text-zinc-500">Recipient:</span>{" "}
-                      <span className="text-zinc-100 font-medium">{item.recipient}</span>
-                    </div>
-                    <div>
-                      <span className="text-zinc-500">Amount:</span>{" "}
-                      <span className="font-mono font-bold text-amber-300">
-                        {formatCurrency(item.amount, item.currency)}
+          {filtered.map((item) => {
+            const exceedsLimit = canDecide && item.amount > currentUser.max_approval_usd;
+            return (
+              <Card key={item.id} className="overflow-hidden">
+                <div className="flex flex-col justify-between gap-4 p-5 lg:flex-row lg:items-center">
+                  <div className="space-y-2.5 flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="font-mono text-sm font-bold text-violet-300">{item.id}</span>
+                      <ApprovalStatusBadge status={item.status} />
+                      <span className="font-mono text-xs text-zinc-400">
+                        Action: {item.action_id}
+                      </span>
+                      <span className="text-xs text-zinc-500">
+                        • {formatTimestamp(item.created_at)}
                       </span>
                     </div>
-                  </div>
 
-                  <div className="rounded-lg border border-amber-500/20 bg-amber-950/10 p-3 text-xs text-amber-100/90">
-                    <span className="font-mono text-amber-300 mr-2">[{item.triggered_rule_id}]</span>
-                    {item.escalation_reason}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-zinc-400">
-                    <span>
-                      Operation: <code className="text-zinc-300">{item.requested_operation}</code>
-                    </span>
-                    <span className="break-all">
-                      SHA-256 Digest:{" "}
-                      <code className="text-violet-300">{item.payload_digest}</code>
-                    </span>
-                  </div>
-
-                  {item.status !== "PENDING" && (
-                    <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-2.5 text-xs text-zinc-300">
-                      Resolved by <strong>{item.reviewer_name}</strong> ({item.reviewer_role}) on{" "}
-                      {formatTimestamp(item.resolved_at)} — Note:{" "}
-                      <span className="italic">{item.decision_note}</span>
-                      {item.receipt_id && (
-                        <span className="ml-2 font-mono text-emerald-400">
-                          Receipt: {item.receipt_id}
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-4 text-xs">
+                      <div>
+                        <span className="text-zinc-500">Agent:</span>{" "}
+                        <span className="font-mono text-zinc-200">{item.agent_id}</span>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500">Action:</span>{" "}
+                        <span className="text-zinc-200">{item.action_type}</span>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500">Recipient:</span>{" "}
+                        <span className="text-zinc-100 font-medium">{item.recipient}</span>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500">Amount:</span>{" "}
+                        <span className="font-mono font-bold text-amber-300">
+                          {formatCurrency(item.amount, item.currency)}
                         </span>
-                      )}
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-amber-500/20 bg-amber-950/10 p-3 text-xs text-amber-100/90">
+                      <span className="font-mono text-amber-300 mr-2">[{item.triggered_rule_id}]</span>
+                      {item.escalation_reason}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-zinc-400">
+                      <span>
+                        Operation: <code className="text-zinc-300">{item.requested_operation}</code>
+                      </span>
+                      <span className="break-all">
+                        SHA-256 Digest:{" "}
+                        <code className="text-violet-300">{item.payload_digest}</code>
+                      </span>
+                    </div>
+
+                    {item.status !== "PENDING" && (
+                      <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-2.5 text-xs text-zinc-300">
+                        Resolved by <strong>{item.reviewer_name}</strong> ({item.reviewer_role}) on{" "}
+                        {formatTimestamp(item.resolved_at)} — Note:{" "}
+                        <span className="italic">{item.decision_note}</span>
+                        {item.receipt_id && (
+                          <span className="ml-2 font-mono text-emerald-400">
+                            Receipt: {item.receipt_id}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {item.status === "PENDING" ? (
+                    <div className="flex shrink-0 flex-col gap-2">
+                      <Button
+                        variant="success"
+                        disabled={!canDecide || exceedsLimit}
+                        title={
+                          !canDecide
+                            ? "Insufficient role permissions"
+                            : exceedsLimit
+                            ? `Exceeds your ${formatCurrency(currentUser.max_approval_usd)} limit`
+                            : undefined
+                        }
+                        onClick={() => {
+                          setApproveTarget(item);
+                          setApproveConfirmed(false);
+                          setApproveNote("");
+                        }}
+                      >
+                        <CheckCircle2 className="h-4 w-4" />
+                        {exceedsLimit ? "Escalate to CFO/CISO" : "Approve & Sign"}
+                      </Button>
+                      <Button
+                        variant="destructive"
+                        disabled={!canDecide}
+                        onClick={() => {
+                          setRejectTarget(item);
+                          setRejectReason("");
+                        }}
+                      >
+                        <XCircle className="h-4 w-4" />
+                        Reject Action
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5 text-xs text-zinc-500 shrink-0">
+                      <Lock className="h-3.5 w-3.5" />
+                      Single-Use Consumed
                     </div>
                   )}
                 </div>
-
-                {item.status === "PENDING" ? (
-                  <div className="flex shrink-0 flex-row gap-2.5 lg:flex-col">
-                    <Button
-                      variant="success"
-                      onClick={() => {
-                        setApproveTarget(item);
-                        setApproveConfirmed(false);
-                        setApproveNote("");
-                      }}
-                    >
-                      <CheckCircle2 className="h-4 w-4" />
-                      Approve & Sign
-                    </Button>
-                    <Button
-                      variant="destructive"
-                      onClick={() => {
-                        setRejectTarget(item);
-                        setRejectReason("");
-                      }}
-                    >
-                      <XCircle className="h-4 w-4" />
-                      Reject Action
-                    </Button>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-1.5 text-xs text-zinc-500 shrink-0">
-                    <Lock className="h-3.5 w-3.5" />
-                    Single-Use Consumed
-                  </div>
-                )}
-              </div>
-            </Card>
-          ))}
+              </Card>
+            );
+          })}
         </div>
       )}
 
@@ -309,9 +313,9 @@ export function ApprovalsPage({ approvals, reviewers, onResolved }: ApprovalsPag
                   </strong>
                 </div>
                 <div>
-                  <span className="text-zinc-500">Reviewer:</span>{" "}
+                  <span className="text-zinc-500">Authenticated Reviewer:</span>{" "}
                   <span className="text-violet-300">
-                    {activeReviewer?.name} ({activeReviewer?.role})
+                    {currentUser.name} ({currentUser.role_label})
                   </span>
                 </div>
                 <div className="break-all">
@@ -366,7 +370,7 @@ export function ApprovalsPage({ approvals, reviewers, onResolved }: ApprovalsPag
                   Reject Escalated Action
                 </DialogTitle>
                 <DialogDescription>
-                  Rejecting {rejectTarget.id} permanently prevents execution and writes a signed rejection receipt to the audit ledger.
+                  Rejecting {rejectTarget.id} as {currentUser.name} ({currentUser.role_label}) permanently prevents execution and writes a signed rejection receipt.
                 </DialogDescription>
               </DialogHeader>
 

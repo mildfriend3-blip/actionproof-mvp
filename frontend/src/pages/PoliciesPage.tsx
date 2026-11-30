@@ -5,12 +5,13 @@ import { Button } from "@/components/ui/button";
 import { Input, Label, Textarea } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
-import { api, type PolicyAuditRecord, type PolicyRecord } from "@/lib/api";
+import { api, type CorporateUser, type PolicyAuditRecord, type PolicyRecord } from "@/lib/api";
 import { formatTimestamp } from "@/lib/utils";
 
 interface PoliciesPageProps {
   policies: PolicyRecord[];
   auditHistory: PolicyAuditRecord[];
+  currentUser: CorporateUser;
   onUpdated: () => void;
 }
 
@@ -22,8 +23,9 @@ const ACTION_TYPE_OPTIONS = [
   "Data deletion",
 ];
 
-export function PoliciesPage({ policies, auditHistory, onUpdated }: PoliciesPageProps) {
+export function PoliciesPage({ policies, auditHistory, currentUser, onUpdated }: PoliciesPageProps) {
   const { toast } = useToast();
+  const canWritePolicies = currentUser.permissions.includes("policies:write");
   const [selectedId, setSelectedId] = useState<string>(policies[0]?.id || "FIN-09");
   const [creatingNew, setCreatingNew] = useState(false);
 
@@ -145,7 +147,7 @@ export function PoliciesPage({ policies, auditHistory, onUpdated }: PoliciesPage
               <CardTitle className="text-sm">Policies</CardTitle>
               <CardDescription>Select a rule set to configure</CardDescription>
             </div>
-            <Button size="sm" variant="outline" onClick={startNewPolicy}>
+            <Button size="sm" variant="outline" onClick={startNewPolicy} disabled={!canWritePolicies}>
               <Plus className="h-3.5 w-3.5" />
               New
             </Button>
@@ -187,7 +189,9 @@ export function PoliciesPage({ policies, auditHistory, onUpdated }: PoliciesPage
               {creatingNew ? "Create New Policy" : `Visual Policy Editor — ${selectedId}`}
             </CardTitle>
             <CardDescription>
-              All threshold, vendor allowlist, and restriction changes take effect immediately and are recorded in the policy audit history.
+              {canWritePolicies
+                ? "All threshold, vendor allowlist, and restriction changes take effect immediately and are recorded in the policy audit history."
+                : `Read-only mode for ${currentUser.role_label}. Policy modifications require CFO or CISO authority.`}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -385,9 +389,9 @@ export function PoliciesPage({ policies, auditHistory, onUpdated }: PoliciesPage
                     Cancel
                   </Button>
                 )}
-                <Button type="submit" disabled={saving}>
+                <Button type="submit" disabled={saving || !canWritePolicies}>
                   <Save className="h-4 w-4" />
-                  {saving ? "Saving Policy..." : creatingNew ? "Create Policy" : "Save Policy Changes"}
+                  {saving ? "Saving Policy..." : !canWritePolicies ? "Read-Only (CFO/CISO Required)" : creatingNew ? "Create Policy" : "Save Policy Changes"}
                 </Button>
               </div>
             </form>

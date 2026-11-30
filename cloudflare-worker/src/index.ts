@@ -1,4 +1,12 @@
 import {
+  CORPORATE_USERS,
+  issueSessionToken,
+  userToPublic,
+  verifyCredentials,
+  verifySessionToken,
+  type CorporateUser,
+} from "./auth";
+import {
   buildActionCanonicalPayload,
   computeSha256Digest,
   loadEd25519Keys,
@@ -15,27 +23,6 @@ import {
 } from "./db";
 import { evaluateActionAgainstPolicies } from "./policy";
 import type { ActionProposalRequest, AgentRecord, Env, PolicyRecord } from "./types";
-
-const AUTHORIZED_REVIEWERS: Record<
-  string,
-  { name: string; role: string; max_approval_usd: number }
-> = {
-  "elena.vance@actionproof.demo": {
-    name: "Elena Vance",
-    role: "VP of Finance",
-    max_approval_usd: 250000,
-  },
-  "marcus.chen@actionproof.demo": {
-    name: "Marcus Chen",
-    role: "Chief Information Security Officer",
-    max_approval_usd: 500000,
-  },
-  "priya.nair@actionproof.demo": {
-    name: "Priya Nair",
-    role: "Controller",
-    max_approval_usd: 100000,
-  },
-};
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -168,15 +155,65 @@ export default {
         });
       }
 
+      // Auth: List demo corporate personas (no tokens required on login screen)
+      if (path === "/api/auth/personas" && request.method === "GET") {
+        return jsonResponse(Object.values(CORPORATE_USERS));
+      }
+
+      // Auth: Corporate Login
+      if (path === "/api/auth/login" && request.method === "POST") {
+        const body = (await request.json()) as { email?: string; password?: string };
+        const user = verifyCredentials(body.email || "", body.password || "");
+        if (!user) {
+          return errorResponse("Invalid corporate email or passcode", 401);
+        }
+        const access_token = await issueSessionToken(user, env.ED25519_PRIVATE_KEY_JWK);
+        return jsonResponse({
+          access_token,
+          token_type: "bearer",
+          user: userToPublic(user),
+        });
+      }
+
+      // All remaining /api/* routes require valid Bearer token
+      const authHeader = request.headers.get("Authorization") || "";
+      if (!authHeader.startsWith("Bearer ")) {
+        return errorResponse("Authentication required: missing Bearer token", 401);
+      }
+      const currentUser = await verifySessionToken(
+        authHeader.slice(7).trim(),
+        env.ED25519_PRIVATE_KEY_JWK
+      );
+      if (!currentUser) {
+        return errorResponse("Invalid or expired session token", 401);
+      }
+
+      const checkPermission = (perm: string): Response | null => {
+        if (!currentUser.permissions.includes(perm)) {
+          return errorResponse(
+            `Access denied for role '${currentUser.role_label}' (${currentUser.department}): missing required permission '${perm}'.`,
+            403
+          );
+        }
+        return null;
+      };
+
+      // Auth: Current user
+      if (path === "/api/auth/me" && request.method === "GET") {
+        return jsonResponse(userToPublic(currentUser));
+      }
+
       // Reviewers
       if (path === "/api/reviewers" && request.method === "GET") {
         return jsonResponse(
-          Object.entries(AUTHORIZED_REVIEWERS).map(([email, info]) => ({
-            email,
-            name: info.name,
-            role: info.role,
-            max_approval_usd: info.max_approval_usd,
-          }))
+          Object.values(CORPORATE_USERS)
+            .filter((u) => u.permissions.includes("approvals:decide"))
+            .map((u) => ({
+              email: u.email,
+              name: u.name,
+              role: u.role_label,
+              max_approval_usd: u.max_approval_usd,
+            }))
         );
       }
 
@@ -251,6 +288,8 @@ export default {
 
       // Evaluate action (dry-run)
       if (path === "/api/actions/evaluate" && request.method === "POST") {
+        const denied = checkPermission("actions:propose");
+        if (denied) return denied;
         const proposal = validateProposal(await request.json());
         const [agent, policies] = await Promise.all([
           getAgent(env.DB, proposal.agent_id),
@@ -273,6 +312,8 @@ export default {
 
       // Submit action
       if (path === "/api/actions/submit" && request.method === "POST") {
+        const denied = checkPermission("actions:propose");
+        if (denied) return denied;
         const proposal = validateProposal(await request.json());
         const [agent, policies] = await Promise.all([
           getAgent(env.DB, proposal.agent_id),
@@ -518,22 +559,15 @@ export default {
       // Approve action
       const approveMatch = path.match(/^\/api\/approvals\/([^/]+)\/approve$/);
       if (approveMatch && request.method === "POST") {
+        const denied = checkPermission("approvals:decide");
+        if (denied) return denied;
         const approvalId = decodeURIComponent(approveMatch[1]);
         const body = (await request.json()) as {
-          reviewer_email?: string;
           confirmation?: boolean;
           note?: string;
         };
         if (!body.confirmation) {
           return errorResponse("Explicit approval confirmation is required", 400);
-        }
-        const email = (body.reviewer_email || "").trim().toLowerCase();
-        const reviewer = AUTHORIZED_REVIEWERS[email];
-        if (!reviewer) {
-          return errorResponse(
-            `Reviewer '${body.reviewer_email}' is not authorized to approve escalated actions`,
-            403
-          );
         }
         const approvalRow = await env.DB.prepare("SELECT * FROM approvals WHERE id = ?")
           .bind(approvalId)
@@ -546,9 +580,9 @@ export default {
             409
           );
         }
-        if (approval.amount > reviewer.max_approval_usd) {
+        if (approval.amount > currentUser.max_approval_usd) {
           return errorResponse(
-            `Reviewer '${reviewer.name}' max approval authority is $${reviewer.max_approval_usd.toLocaleString()}`,
+            `Role '${currentUser.role_label}' (${currentUser.department}) max approval authority is $${currentUser.max_approval_usd.toLocaleString()}. Escalate to CFO or CISO.`,
             403
           );
         }
@@ -573,7 +607,7 @@ export default {
 
         const now = new Date().toISOString();
         const receiptId = genId("RCP");
-        const approvalIdentity = `${reviewer.name} (${reviewer.role}) <${email}>`;
+        const approvalIdentity = `${currentUser.name} (${currentUser.role_label}) <${currentUser.email}>`;
 
         const updRes = await env.DB.prepare(
           `UPDATE approvals
@@ -587,10 +621,10 @@ export default {
            WHERE id = ? AND status = 'PENDING'`
         )
           .bind(
-            email,
-            reviewer.name,
-            reviewer.role,
-            body.note || "Approved after human security review",
+            currentUser.email,
+            currentUser.name,
+            currentUser.role_label,
+            body.note || `Approved by ${currentUser.role_label}`,
             receiptId,
             now,
             approvalId
@@ -668,16 +702,10 @@ export default {
       // Reject action
       const rejectMatch = path.match(/^\/api\/approvals\/([^/]+)\/reject$/);
       if (rejectMatch && request.method === "POST") {
+        const denied = checkPermission("approvals:decide");
+        if (denied) return denied;
         const approvalId = decodeURIComponent(rejectMatch[1]);
-        const body = (await request.json()) as { reviewer_email?: string; reason?: string };
-        const email = (body.reviewer_email || "").trim().toLowerCase();
-        const reviewer = AUTHORIZED_REVIEWERS[email];
-        if (!reviewer) {
-          return errorResponse(
-            `Reviewer '${body.reviewer_email}' is not authorized to reject escalated actions`,
-            403
-          );
-        }
+        const body = (await request.json()) as { reason?: string };
         const reason = (body.reason || "").trim();
         if (reason.length < 3) {
           return errorResponse("Rejection reason must be at least 3 characters", 400);
@@ -703,7 +731,7 @@ export default {
 
         const now = new Date().toISOString();
         const receiptId = genId("RCP");
-        const approvalIdentity = `REJECTED by ${reviewer.name} (${reviewer.role}) <${email}>`;
+        const approvalIdentity = `REJECTED by ${currentUser.name} (${currentUser.role_label}) <${currentUser.email}>`;
         const digest = await computeSha256Digest(action.canonical_payload);
         const signature = await keys.signDigest(digest);
 
@@ -718,7 +746,7 @@ export default {
                resolved_at = ?
            WHERE id = ? AND status = 'PENDING'`
         )
-          .bind(email, reviewer.name, reviewer.role, reason, receiptId, now, approvalId)
+          .bind(currentUser.email, currentUser.name, currentUser.role_label, reason, receiptId, now, approvalId)
           .run();
 
         if (!updRes.meta?.changes) {
@@ -898,6 +926,8 @@ export default {
 
       // Create policy
       if (path === "/api/policies" && request.method === "POST") {
+        const denied = checkPermission("policies:write");
+        if (denied) return denied;
         const body = (await request.json()) as Record<string, unknown>;
         const policyId =
           typeof body.id === "string" && body.id.trim() ? body.id.trim() : genId("POL");
@@ -935,7 +965,7 @@ export default {
         const restrictedOps = Array.isArray(body.restricted_operations)
           ? body.restricted_operations
           : [];
-        const updatedBy = String(body.updated_by || "secops-admin@actionproof.demo");
+        const updatedBy = `${currentUser.name} (${currentUser.role_label}) <${currentUser.email}>`;
 
         await env.DB.prepare(
           `INSERT INTO policies (
@@ -987,6 +1017,8 @@ export default {
       // Update policy
       const policyMatch = path.match(/^\/api\/policies\/([^/]+)$/);
       if (policyMatch && request.method === "PUT") {
+        const denied = checkPermission("policies:write");
+        if (denied) return denied;
         const policyId = decodeURIComponent(policyMatch[1]);
         const existingRow = await env.DB.prepare("SELECT * FROM policies WHERE id = ?")
           .bind(policyId)
@@ -1091,7 +1123,7 @@ export default {
           .bind(
             genId("PAUD"),
             policyId,
-            String(body.updated_by || "secops-admin@actionproof.demo"),
+            `${currentUser.name} (${currentUser.role_label}) <${currentUser.email}>`,
             summary,
             JSON.stringify(existing),
             JSON.stringify(updated),
@@ -1109,6 +1141,8 @@ export default {
 
       // Create agent
       if (path === "/api/agents" && request.method === "POST") {
+        const denied = checkPermission("agents:write");
+        if (denied) return denied;
         const body = (await request.json()) as Record<string, unknown>;
         const id = String(body.id || "").trim();
         const name = String(body.name || "").trim();
@@ -1138,6 +1172,8 @@ export default {
       // Update agent
       const agentMatch = path.match(/^\/api\/agents\/([^/]+)$/);
       if (agentMatch && request.method === "PUT") {
+        const denied = checkPermission("agents:write");
+        if (denied) return denied;
         const id = decodeURIComponent(agentMatch[1]);
         const existing = await getAgent(env.DB, id);
         if (!existing) return errorResponse(`Agent '${id}' not found`, 404);

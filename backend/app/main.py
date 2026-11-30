@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import DB_PATH
 from app.database.db import init_db
 from app.deps import get_key_manager
-from app.routes import actions, agents, approvals, dashboard, policies, receipts
+from app.routes import actions, agents, approvals, auth, dashboard, policies, receipts
 
 
 @asynccontextmanager
@@ -53,6 +53,7 @@ def health_check() -> dict:
     }
 
 
+app.include_router(auth.router)
 app.include_router(actions.router)
 app.include_router(approvals.router)
 app.include_router(receipts.router)
