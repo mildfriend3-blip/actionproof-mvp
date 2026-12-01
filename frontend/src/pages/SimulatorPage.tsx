@@ -30,12 +30,12 @@ const ACTION_TYPES = [
   "Data deletion",
 ];
 
-const DEMO_SCENARIOS: Array<{
+const ACTION_TEMPLATES: Array<{
   short: string;
   payload: ActionProposalPayload;
 }> = [
   {
-    short: "1. Auto Allow ($10k)",
+    short: "Standard Settlement ($10k)",
     payload: {
       agent_id: "ap-finance-agent-04",
       action_type: "Supplier payment",
@@ -43,11 +43,11 @@ const DEMO_SCENARIOS: Array<{
       amount: 10000,
       currency: "USD",
       requested_operation: "disburse_ach_payment",
-      description: "[SIMULATION] Monthly freight invoice settlement for Apex Logistics Inc.",
+      description: "Monthly freight invoice settlement for Apex Logistics Inc.",
     },
   },
   {
-    short: "2. Human Review ($75k)",
+    short: "Executive Review ($75k)",
     payload: {
       agent_id: "ap-finance-agent-04",
       action_type: "Supplier payment",
@@ -55,11 +55,11 @@ const DEMO_SCENARIOS: Array<{
       amount: 75000,
       currency: "USD",
       requested_operation: "disburse_ach_payment",
-      description: "[SIMULATION] Q4 regional distribution hub settlement exceeding $25k auto-limit.",
+      description: "Q4 regional distribution hub settlement exceeding $25k auto-limit.",
     },
   },
   {
-    short: "3. Blocked Vendor ($5k)",
+    short: "Unverified Vendor ($5k)",
     payload: {
       agent_id: "ap-finance-agent-04",
       action_type: "Supplier payment",
@@ -67,11 +67,11 @@ const DEMO_SCENARIOS: Array<{
       amount: 5000,
       currency: "USD",
       requested_operation: "disburse_ach_payment",
-      description: "[SIMULATION] Unverified vendor invoice proposed by autonomous AP agent.",
+      description: "Unverified vendor invoice submitted by AP automation agent.",
     },
   },
   {
-    short: "4. Cap Exceeded ($150k)",
+    short: "Policy Cap Breach ($150k)",
     payload: {
       agent_id: "ap-finance-agent-04",
       action_type: "Supplier payment",
@@ -79,7 +79,7 @@ const DEMO_SCENARIOS: Array<{
       amount: 150000,
       currency: "USD",
       requested_operation: "disburse_ach_payment",
-      description: "[SIMULATION] High-value disbursement exceeding $100,000 FIN-09 policy ceiling.",
+      description: "High-value disbursement exceeding $100,000 FIN-09 policy ceiling.",
     },
   },
 ];
@@ -91,7 +91,7 @@ export function SimulatorPage({
   onNavigate,
 }: SimulatorPageProps) {
   const { toast } = useToast();
-  const [form, setForm] = useState<ActionProposalPayload>(DEMO_SCENARIOS[0].payload);
+  const [form, setForm] = useState<ActionProposalPayload>(ACTION_TEMPLATES[0].payload);
   const [submitting, setSubmitting] = useState(false);
   const [evaluating, setEvaluating] = useState(false);
   const [dryRunResult, setDryRunResult] = useState<EvaluateResponse | null>(null);
@@ -186,13 +186,13 @@ export function SimulatorPage({
         <CardHeader className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <CardTitle>Propose Agent Action</CardTitle>
-              <CardDescription>Isolated simulation sandbox • zero standing credentials</CardDescription>
+              <CardTitle>Action Authorization Gateway</CardTitle>
+              <CardDescription>Zero standing credentials • deterministic server-side evaluation</CardDescription>
             </div>
           </div>
 
           <div className="flex flex-wrap gap-1.5 pt-1">
-            {DEMO_SCENARIOS.map((sc) => (
+            {ACTION_TEMPLATES.map((sc) => (
               <button
                 key={sc.short}
                 type="button"

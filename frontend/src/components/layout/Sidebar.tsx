@@ -7,6 +7,7 @@ import {
   Bot,
   SlidersHorizontal,
   ShieldCheck,
+  Users,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -18,12 +19,14 @@ export type NavTab =
   | "approvals"
   | "receipts"
   | "agents"
-  | "policies";
+  | "policies"
+  | "iam";
 
 interface SidebarProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   pendingCount: number;
+  canViewIam: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -32,20 +35,23 @@ const NAV_ITEMS: Array<{
   id: NavTab;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
+  iamOnly?: boolean;
 }> = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
-  { id: "simulator", label: "Agent Simulator", icon: TerminalSquare },
+  { id: "simulator", label: "Action Gateway", icon: TerminalSquare },
   { id: "policy-engine", label: "Policy Engine", icon: Scale },
   { id: "approvals", label: "Approval Center", icon: UserCheck },
   { id: "receipts", label: "Receipt Ledger", icon: FileKey2 },
   { id: "agents", label: "Agent Directory", icon: Bot },
   { id: "policies", label: "Policies", icon: SlidersHorizontal },
+  { id: "iam", label: "Access & IAM", icon: Users, iamOnly: true },
 ];
 
 export function Sidebar({
   activeTab,
   onSelectTab,
   pendingCount,
+  canViewIam,
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
@@ -71,7 +77,7 @@ export function Sidebar({
         </div>
 
         <nav className="px-3 py-5 space-y-0.5">
-          {NAV_ITEMS.map((item) => {
+          {NAV_ITEMS.filter((i) => !i.iamOnly || canViewIam).map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
@@ -114,7 +120,7 @@ export function Sidebar({
         </p>
         <div className="flex items-center gap-1.5 text-[10px] text-zinc-500">
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-          <span>Ed25519 • Simulation Mode</span>
+          <span>Ed25519 Hardware-Bound Audit</span>
         </div>
       </div>
     </div>

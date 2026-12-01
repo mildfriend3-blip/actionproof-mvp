@@ -42,6 +42,8 @@ export function Topbar({
       <div className="flex items-center gap-2.5">
         <div className="hidden md:flex items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1 text-xs">
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+          <span className="font-mono text-[11px] text-zinc-400">{currentUser.account_id}</span>
+          <span className="text-zinc-600">•</span>
           <span className="font-medium text-zinc-200">{currentUser.name}</span>
           <span className="text-zinc-600">•</span>
           <span className="text-[#b5a9ff]">{currentUser.role_label}</span>
@@ -59,7 +61,7 @@ export function Topbar({
 
         <Button variant="secondary" size="sm" onClick={onLogout}>
           <LogOut className="h-3.5 w-3.5" />
-          <span>Switch Role</span>
+          <span>Sign Out</span>
         </Button>
       </div>
     </header>

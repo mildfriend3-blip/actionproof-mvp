@@ -1,129 +1,89 @@
+export type CorporateRole =
+  | "cfo"
+  | "security_admin"
+  | "accounts_dept"
+  | "technical_ops"
+  | "employee";
+
 export interface CorporateUser {
-  id: string;
+  account_id: string;
   email: string;
   name: string;
-  role: "cfo" | "accounts_dept" | "security_admin" | "technical_ops" | "employee";
+  role: CorporateRole;
   role_label: string;
   department: string;
+  status: "active" | "suspended";
   max_approval_usd: number;
   permissions: string[];
-  description: string;
-  demo_passcode: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
-export const CORPORATE_USERS: Record<string, CorporateUser> = {
-  "elena.vance@actionproof.corp": {
-    id: "USR-CFO-01",
-    email: "elena.vance@actionproof.corp",
-    name: "Elena Vance",
-    role: "cfo",
-    role_label: "Chief Financial Officer (CFO)",
-    department: "Executive Finance",
-    max_approval_usd: 500000,
-    permissions: [
-      "actions:read",
-      "actions:propose",
-      "approvals:read",
-      "approvals:decide",
-      "receipts:read",
-      "receipts:verify",
-      "policies:read",
-      "policies:write",
-      "agents:read",
-      "agents:write",
-    ],
-    description:
-      "Full executive financial authority up to $500,000, policy governance, and audit oversight.",
-    demo_passcode: "ActionProof!CFO2026",
-  },
-  "priya.nair@actionproof.corp": {
-    id: "USR-ACC-02",
-    email: "priya.nair@actionproof.corp",
-    name: "Priya Nair",
-    role: "accounts_dept",
-    role_label: "Accounts & Treasury Manager",
-    department: "Accounts Department",
-    max_approval_usd: 100000,
-    permissions: [
-      "actions:read",
-      "actions:propose",
-      "approvals:read",
-      "approvals:decide",
-      "receipts:read",
-      "receipts:verify",
-      "policies:read",
-      "agents:read",
-    ],
-    description:
-      "Can review and approve escalated disbursements up to $100,000; cannot alter enterprise policies.",
-    demo_passcode: "ActionProof!ACC2026",
-  },
-  "marcus.chen@actionproof.corp": {
-    id: "USR-SEC-03",
-    email: "marcus.chen@actionproof.corp",
-    name: "Marcus Chen",
-    role: "security_admin",
-    role_label: "CISO / Security Governance",
-    department: "Corporate Security (SecOps)",
-    max_approval_usd: 500000,
-    permissions: [
-      "actions:read",
-      "actions:propose",
-      "approvals:read",
-      "approvals:decide",
-      "receipts:read",
-      "receipts:verify",
-      "policies:read",
-      "policies:write",
-      "agents:read",
-      "agents:write",
-    ],
-    description:
-      "Full security & policy governance, agent kill-switch control, and high-risk approval authority.",
-    demo_passcode: "ActionProof!SEC2026",
-  },
-  "arjun.mehta@actionproof.corp": {
-    id: "USR-TECH-04",
-    email: "arjun.mehta@actionproof.corp",
-    name: "Arjun Mehta",
-    role: "technical_ops",
-    role_label: "Principal AI Platform Engineer",
-    department: "Corporate Technical / Engineering",
-    max_approval_usd: 0,
-    permissions: [
-      "actions:read",
-      "actions:propose",
-      "approvals:read",
-      "receipts:read",
-      "receipts:verify",
-      "policies:read",
-      "agents:read",
-      "agents:write",
-    ],
-    description:
-      "Can register/configure AI agents, run simulations, and verify cryptographic receipts; blocked from approving payments (separation of duties).",
-    demo_passcode: "ActionProof!TECH2026",
-  },
-  "jordan.taylor@actionproof.corp": {
-    id: "USR-EMP-05",
-    email: "jordan.taylor@actionproof.corp",
-    name: "Jordan Taylor",
-    role: "employee",
-    role_label: "Corporate Employee (Requester)",
-    department: "Procurement & Operations",
-    max_approval_usd: 0,
-    permissions: [
-      "actions:read",
-      "actions:propose",
-      "receipts:read",
-      "receipts:verify",
-      "policies:read",
-      "agents:read",
-    ],
-    description:
-      "Can submit simulated agent proposals and inspect audit receipts; read-only on policies/agents and blocked from approval actions.",
-    demo_passcode: "ActionProof!EMP2026",
-  },
+export const ROLE_PERMISSIONS: Record<CorporateRole, string[]> = {
+  cfo: [
+    "actions:read",
+    "actions:propose",
+    "approvals:read",
+    "approvals:decide",
+    "receipts:read",
+    "receipts:verify",
+    "policies:read",
+    "policies:write",
+    "agents:read",
+    "agents:write",
+    "users:read",
+    "users:write",
+  ],
+  security_admin: [
+    "actions:read",
+    "actions:propose",
+    "approvals:read",
+    "approvals:decide",
+    "receipts:read",
+    "receipts:verify",
+    "policies:read",
+    "policies:write",
+    "agents:read",
+    "agents:write",
+    "users:read",
+    "users:write",
+  ],
+  accounts_dept: [
+    "actions:read",
+    "actions:propose",
+    "approvals:read",
+    "approvals:decide",
+    "receipts:read",
+    "receipts:verify",
+    "policies:read",
+    "agents:read",
+  ],
+  technical_ops: [
+    "actions:read",
+    "actions:propose",
+    "approvals:read",
+    "receipts:read",
+    "receipts:verify",
+    "policies:read",
+    "agents:read",
+    "agents:write",
+  ],
+  employee: [
+    "actions:read",
+    "actions:propose",
+    "receipts:read",
+    "receipts:verify",
+    "policies:read",
+    "agents:read",
+  ],
+};
+
+export const ROLE_LABELS: Record<CorporateRole, string> = {
+  cfo: "Chief Financial Officer (CFO)",
+  security_admin: "Chief Information Security Officer (CISO)",
+  accounts_dept: "Accounts & Treasury Manager",
+  technical_ops: "Principal Platform Engineer",
+  employee: "Corporate Employee",
 };
 
 const encoder = new TextEncoder();
@@ -161,6 +121,46 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+export async function hashPasswordPbkdf2(password: string, salt: string): Promise<string> {
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt: encoder.encode(salt),
+      iterations: 100000,
+      hash: "SHA-256",
+    },
+    keyMaterial,
+    256
+  );
+  return Array.from(new Uint8Array(bits))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export function rowToCorporateUser(row: Record<string, unknown>): CorporateUser {
+  const role = String(row.role) as CorporateRole;
+  return {
+    account_id: String(row.account_id),
+    email: String(row.email),
+    name: String(row.name),
+    role,
+    role_label: String(row.role_label),
+    department: String(row.department),
+    status: String(row.status) as "active" | "suspended",
+    max_approval_usd: Number(row.max_approval_usd),
+    permissions: ROLE_PERMISSIONS[role] || ROLE_PERMISSIONS.employee,
+    created_at: row.created_at ? String(row.created_at) : undefined,
+    updated_at: row.updated_at ? String(row.updated_at) : undefined,
+  };
+}
+
 async function deriveHmacKey(secretSeed: string): Promise<CryptoKey> {
   const seedHash = await crypto.subtle.digest("SHA-256", encoder.encode(`${secretSeed}:session-hmac`));
   return crypto.subtle.importKey(
@@ -172,23 +172,30 @@ async function deriveHmacKey(secretSeed: string): Promise<CryptoKey> {
   );
 }
 
-export function verifyCredentials(email: string, password: string): CorporateUser | null {
-  const user = CORPORATE_USERS[email.trim().toLowerCase()];
-  if (!user) return null;
-  if (!constantTimeEqual(password, user.demo_passcode)) return null;
-  return user;
-}
-
-export function userToPublic(user: CorporateUser) {
-  const { demo_passcode: _ignored, ...rest } = user;
-  void _ignored;
-  return rest;
+export async function verifyDbCredentials(
+  db: D1Database,
+  identifier: string,
+  password: string
+): Promise<CorporateUser | null> {
+  const ident = identifier.trim();
+  const row = await db
+    .prepare(
+      "SELECT * FROM users WHERE lower(email) = lower(?) OR upper(account_id) = upper(?)"
+    )
+    .bind(ident, ident)
+    .first();
+  if (!row) return null;
+  if (String(row.status) !== "active") return null;
+  const computed = await hashPasswordPbkdf2(password, String(row.password_salt));
+  if (!constantTimeEqual(computed, String(row.password_hash))) return null;
+  return rowToCorporateUser(row as Record<string, unknown>);
 }
 
 export async function issueSessionToken(user: CorporateUser, secretSeed: string): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const payload = {
-    sub: user.email,
+    sub: user.account_id,
+    email: user.email,
     role: user.role,
     iat: now,
     exp: now + TOKEN_TTL_SECONDS,
@@ -200,6 +207,7 @@ export async function issueSessionToken(user: CorporateUser, secretSeed: string)
 }
 
 export async function verifySessionToken(
+  db: D1Database,
   token: string,
   secretSeed: string
 ): Promise<CorporateUser | null> {
@@ -219,7 +227,11 @@ export async function verifySessionToken(
       exp?: number;
     };
     if (!payload.exp || payload.exp < Math.floor(Date.now() / 1000)) return null;
-    return CORPORATE_USERS[(payload.sub || "").toLowerCase()] || null;
+    const row = await db
+      .prepare("SELECT * FROM users WHERE account_id = ? AND status = 'active'")
+      .bind(String(payload.sub || ""))
+      .first();
+    return row ? rowToCorporateUser(row as Record<string, unknown>) : null;
   } catch {
     return null;
   }

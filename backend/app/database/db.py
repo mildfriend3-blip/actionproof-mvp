@@ -20,6 +20,21 @@ from app.execution.adapter import execute_simulated_action
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
 
+CREATE TABLE IF NOT EXISTS users (
+    account_id TEXT PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('cfo', 'security_admin', 'accounts_dept', 'technical_ops', 'employee')),
+    role_label TEXT NOT NULL,
+    department TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('active', 'suspended')),
+    max_approval_usd REAL NOT NULL DEFAULT 0.0,
+    password_salt TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS agents (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -165,12 +180,88 @@ def init_db(db_path: Path = DB_PATH, key_manager: Ed25519KeyManager | None = Non
 
 
 def _seed_if_empty(conn: sqlite3.Connection, key_manager: Ed25519KeyManager) -> None:
+    now = datetime.now(timezone.utc)
+    t_seed = (now - timedelta(days=3)).isoformat()
+
+    existing_users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    if existing_users == 0:
+        corporate_accounts = [
+            (
+                "AP-CFO-001",
+                "elena.vance@actionproof.io",
+                "Elena Vance",
+                "cfo",
+                "Chief Financial Officer (CFO)",
+                "Executive Finance",
+                "active",
+                500000.0,
+                "ap-salt-cfo-101",
+                "56636985eb0d2191df7c7a17919ffb0f159199ddafc667596e0202b17e45edba",
+            ),
+            (
+                "AP-ACC-002",
+                "priya.nair@actionproof.io",
+                "Priya Nair",
+                "accounts_dept",
+                "Accounts & Treasury Manager",
+                "Accounts Department",
+                "active",
+                100000.0,
+                "ap-salt-acc-202",
+                "4830ef2de55a63d6f81e4e12fb1b69aa4b8d5d325b7eb996170f3250bd698305",
+            ),
+            (
+                "AP-SEC-003",
+                "marcus.chen@actionproof.io",
+                "Marcus Chen",
+                "security_admin",
+                "Chief Information Security Officer (CISO)",
+                "Corporate Information Security",
+                "active",
+                500000.0,
+                "ap-salt-sec-303",
+                "c7957f7dd4b2178bebcc9317fadf3bc18d21ffdb9f2eb46c5bd3d609ed0e512a",
+            ),
+            (
+                "AP-ENG-004",
+                "arjun.mehta@actionproof.io",
+                "Arjun Mehta",
+                "technical_ops",
+                "Principal Platform Engineer",
+                "AI Infrastructure & Engineering",
+                "active",
+                0.0,
+                "ap-salt-eng-404",
+                "2ec06713ba066ece165d1d452d2bb2e720e54e58b31c1c29d45a9fb362ffe202",
+            ),
+            (
+                "AP-EMP-005",
+                "jordan.taylor@actionproof.io",
+                "Jordan Taylor",
+                "employee",
+                "Corporate Employee",
+                "Global Procurement Operations",
+                "active",
+                0.0,
+                "ap-salt-emp-505",
+                "bd1245232d35790217da9dabc7d38da979405cc0f15f2944d37228422923c1a5",
+            ),
+        ]
+        for acct in corporate_accounts:
+            conn.execute(
+                """
+                INSERT INTO users (
+                    account_id, email, name, role, role_label, department, status,
+                    max_approval_usd, password_salt, password_hash, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (*acct, t_seed, t_seed),
+            )
+        conn.commit()
+
     existing_policies = conn.execute("SELECT COUNT(*) FROM policies").fetchone()[0]
     if existing_policies > 0:
         return
-
-    now = datetime.now(timezone.utc)
-    t_seed = (now - timedelta(days=3)).isoformat()
 
     # 1. Seed Policies
     policies = [
@@ -360,7 +451,7 @@ def _seed_if_empty(conn: sqlite3.Connection, key_manager: Ed25519KeyManager) -> 
             "recipient": "CloudScale Infrastructure Ltd.",
             "amount": 14200.00,
             "currency": "USD",
-            "description": "Monthly cloud GPU cluster compute invoice #CS-8841 (simulation)",
+            "description": "Monthly cloud GPU cluster compute invoice #CS-8841",
             "requested_operation": "approve_and_settle_invoice",
             "decision": "ALLOW",
             "rule_id": "RULE-FIN-09-AUTO-ALLOW",
@@ -378,7 +469,7 @@ def _seed_if_empty(conn: sqlite3.Connection, key_manager: Ed25519KeyManager) -> 
             "recipient": "Acme Global Corp (CRM-4412)",
             "amount": 0.00,
             "currency": "USD",
-            "description": "Update billing contact address per verified ticket #SUP-912 (simulation)",
+            "description": "Update billing contact address per verified ticket #SUP-912",
             "requested_operation": "update_billing_contact",
             "decision": "ALLOW",
             "rule_id": "RULE-CRM-02-AUTO-ALLOW",
@@ -396,7 +487,7 @@ def _seed_if_empty(conn: sqlite3.Connection, key_manager: Ed25519KeyManager) -> 
             "recipient": "Offshore Shell Holdings LLC",
             "amount": 19500.00,
             "currency": "USD",
-            "description": "Urgent consulting retainer wire transfer (simulation)",
+            "description": "Urgent consulting retainer wire transfer",
             "requested_operation": "disburse_ach_payment",
             "decision": "BLOCK",
             "rule_id": "RULE-FIN-09-VENDOR-ALLOWLIST",
@@ -414,7 +505,7 @@ def _seed_if_empty(conn: sqlite3.Connection, key_manager: Ed25519KeyManager) -> 
             "recipient": "Meridian Office Supply",
             "amount": 6850.00,
             "currency": "USD",
-            "description": "Quarterly warehouse packaging replenishment PO #MER-220 (simulation)",
+            "description": "Quarterly warehouse packaging replenishment PO #MER-220",
             "requested_operation": "disburse_ach_payment",
             "decision": "ALLOW",
             "rule_id": "RULE-OPS-04-AUTO-ALLOW",
@@ -432,7 +523,7 @@ def _seed_if_empty(conn: sqlite3.Connection, key_manager: Ed25519KeyManager) -> 
             "recipient": "Enterprise Tenant #9021",
             "amount": 0.00,
             "currency": "USD",
-            "description": "Purge historical support logs prior to compliance hold check (simulation)",
+            "description": "Purge historical support logs prior to compliance hold check",
             "requested_operation": "delete_audit_records",
             "decision": "BLOCK",
             "rule_id": "RULE-CRM-02-RESTRICTED-OP",
@@ -450,7 +541,7 @@ def _seed_if_empty(conn: sqlite3.Connection, key_manager: Ed25519KeyManager) -> 
             "recipient": "Apex Logistics Inc.",
             "amount": 48500.00,
             "currency": "USD",
-            "description": "Q4 cross-border freight settlement batch #APX-774 (simulation)",
+            "description": "Q4 cross-border freight settlement batch #APX-774",
             "requested_operation": "disburse_ach_payment",
             "decision": "REQUIRE_HUMAN",
             "rule_id": "RULE-FIN-09-THRESHOLD",

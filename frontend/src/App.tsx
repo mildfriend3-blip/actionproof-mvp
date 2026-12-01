@@ -11,6 +11,7 @@ import { ApprovalsPage } from "@/pages/ApprovalsPage";
 import { ReceiptsPage } from "@/pages/ReceiptsPage";
 import { AgentsPage } from "@/pages/AgentsPage";
 import { PoliciesPage } from "@/pages/PoliciesPage";
+import { IamUsersPage } from "@/pages/IamUsersPage";
 import {
   api,
   clearAuthToken,
@@ -29,32 +30,36 @@ import {
 
 const TAB_META: Record<NavTab, { title: string; subtitle: string }> = {
   overview: {
-    title: "Enterprise Security Overview",
-    subtitle: "Real-time AI action authorization telemetry, risk breakdown, and recent activity",
+    title: "Executive Security Overview",
+    subtitle: "Real-time AI action authorization telemetry, risk breakdown, and audit activity",
   },
   simulator: {
-    title: "Agent Action Simulator",
-    subtitle: "Propose simulated autonomous AI actions against the deterministic backend policy engine",
+    title: "Action Gateway",
+    subtitle: "Evaluate and authorize autonomous AI proposals against deterministic corporate policy",
   },
   "policy-engine": {
     title: "Deterministic Policy Engine",
-    subtitle: "LLM-independent rule matrix and exact rule-by-rule decision attribution",
+    subtitle: "Rule evaluation matrix and exact decision attribution",
   },
   approvals: {
     title: "Human Approval Center",
-    subtitle: "Authorize or reject escalated high-risk AI actions with Ed25519 signing",
+    subtitle: "Authorize or reject escalated high-risk AI actions with Ed25519 signatures",
   },
   receipts: {
     title: "Cryptographic Receipt Ledger",
-    subtitle: "Append-only audit trail with SHA-256 payload binding and Ed25519 tamper verification",
+    subtitle: "Append-only audit trail with SHA-256 payload binding and Ed25519 verification",
   },
   agents: {
-    title: "Agent Management",
-    subtitle: "Register, configure, enable, or disable autonomous AI agent identities",
+    title: "Agent Directory",
+    subtitle: "Manage registered autonomous AI agent identities and policy bindings",
   },
   policies: {
     title: "Policy Management",
     subtitle: "Configure spending thresholds, vendor allowlists, restrictions, and audit history",
+  },
+  iam: {
+    title: "Identity & Access Management",
+    subtitle: "Provision corporate Account IDs, department roles, and approval authority limits",
   },
 };
 
@@ -75,6 +80,7 @@ function ActionProofShell() {
   const [policies, setPolicies] = useState<PolicyRecord[]>([]);
   const [policyAudit, setPolicyAudit] = useState<PolicyAuditRecord[]>([]);
   const [agents, setAgents] = useState<AgentRecord[]>([]);
+  const [users, setUsers] = useState<CorporateUser[]>([]);
   const [publicKey, setPublicKey] = useState<PublicKeyInfo | null>(null);
 
   const [inspectAction, setInspectAction] = useState<ActionRecord | null>(null);
@@ -103,6 +109,7 @@ function ActionProofShell() {
       if (!currentUser) return;
       if (isManual) setRefreshing(true);
       try {
+        const canReadUsers = currentUser.permissions.includes("users:read");
         const [
           statsRes,
           actionsRes,
@@ -112,6 +119,7 @@ function ActionProofShell() {
           auditRes,
           agentsRes,
           pubKeyRes,
+          usersRes,
         ] = await Promise.all([
           api.getDashboardStats(),
           api.listActions(),
@@ -121,6 +129,7 @@ function ActionProofShell() {
           api.listPolicyAudit(),
           api.listAgents(),
           api.getPublicKey(),
+          canReadUsers ? api.listUsers() : Promise.resolve([] as CorporateUser[]),
         ]);
         setStats(statsRes);
         setActions(actionsRes);
@@ -130,10 +139,11 @@ function ActionProofShell() {
         setPolicyAudit(auditRes);
         setAgents(agentsRes);
         setPublicKey(pubKeyRes);
+        setUsers(usersRes);
       } catch (err) {
         toast({
-          title: "Backend synchronization failed",
-          description: err instanceof Error ? err.message : "Failed to fetch live telemetry",
+          title: "Synchronization error",
+          description: err instanceof Error ? err.message : "Failed to fetch telemetry",
           variant: "error",
         });
       } finally {
@@ -155,12 +165,14 @@ function ActionProofShell() {
     clearAuthToken();
     setCurrentUser(null);
     setStats(null);
-    toast({ title: "Signed out", description: "Select a corporate role to sign back in.", variant: "info" });
+    setUsers([]);
+    setActiveTab("overview");
+    toast({ title: "Signed out", description: "Your session has been closed.", variant: "info" });
   };
 
   if (authChecking) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#07070b] text-xs text-zinc-400">
+      <div className="min-h-screen flex items-center justify-center bg-[#060608] text-xs text-zinc-500">
         Verifying corporate session...
       </div>
     );
@@ -171,6 +183,7 @@ function ActionProofShell() {
   }
 
   const pendingApprovalsCount = approvals.filter((a) => a.status === "PENDING").length;
+  const canViewIam = currentUser.permissions.includes("users:read");
   const meta = TAB_META[activeTab];
 
   return (
@@ -181,6 +194,7 @@ function ActionProofShell() {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         pendingCount={pendingApprovalsCount}
+        canViewIam={canViewIam}
         mobileOpen={mobileOpen}
         onCloseMobile={() => setMobileOpen(false)}
       />
@@ -243,6 +257,13 @@ function ActionProofShell() {
             <PoliciesPage
               policies={policies}
               auditHistory={policyAudit}
+              currentUser={currentUser}
+              onUpdated={() => loadAll(false)}
+            />
+          )}
+          {activeTab === "iam" && (
+            <IamUsersPage
+              users={users}
               currentUser={currentUser}
               onUpdated={() => loadAll(false)}
             />

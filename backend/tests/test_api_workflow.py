@@ -1,4 +1,4 @@
-"""End-to-end API integration and RBAC tests for ActionProof."""
+"""End-to-end API integration, IAM, and RBAC tests for ActionProof."""
 
 from __future__ import annotations
 
@@ -14,8 +14,8 @@ from app.database.db import get_connection, init_db
 from app.main import app
 
 
-def _login_headers(tc: TestClient, email: str, password: str) -> dict[str, str]:
-    resp = tc.post("/api/auth/login", json={"email": email, "password": password})
+def _login_headers(tc: TestClient, identifier: str, password: str) -> dict[str, str]:
+    resp = tc.post("/api/auth/login", json={"identifier": identifier, "password": password})
     assert resp.status_code == 200
     token = resp.json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
@@ -42,21 +42,70 @@ def client(tmp_path: Path):
     app.dependency_overrides[deps.get_key_manager] = override_get_key_manager
 
     with TestClient(app) as tc:
-        cfo_headers = _login_headers(tc, "elena.vance@actionproof.corp", "ActionProof!CFO2026")
+        cfo_headers = _login_headers(tc, "AP-CFO-001", "Elena@ActionProof#2026")
         yield tc, db_file, cfo_headers
 
     app.dependency_overrides.clear()
 
 
-def test_unauthenticated_requests_rejected_with_401(client):
+def test_unauthenticated_requests_rejected_and_no_public_user_listing(client):
     tc, _, _ = client
     assert tc.get("/api/dashboard/stats").status_code == 401
     assert tc.get("/api/actions").status_code == 401
     assert tc.get("/api/approvals").status_code == 401
     assert tc.get("/api/receipts").status_code == 401
-    # Public health and public key remain accessible
+    assert tc.get("/api/users").status_code == 401
+    assert tc.get("/api/auth/personas").status_code == 404
     assert tc.get("/api/health").status_code == 200
     assert tc.get("/api/crypto/public-key").status_code == 200
+
+
+def test_corporate_iam_provisioning_login_and_suspension(client):
+    tc, _, cfo_headers = client
+    # Login via email also works
+    acc_headers = _login_headers(tc, "priya.nair@actionproof.io", "Priya@ActionProof#2026")
+    # Non-admin cannot access /api/users
+    assert tc.get("/api/users", headers=acc_headers).status_code == 403
+
+    # CFO provisions a new corporate account
+    created = tc.post(
+        "/api/users",
+        headers=cfo_headers,
+        json={
+            "account_id": "AP-ACC-099",
+            "email": "neha.kapoor@actionproof.io",
+            "name": "Neha Kapoor",
+            "role": "accounts_dept",
+            "department": "Accounts Payable EMEA",
+            "max_approval_usd": 50000,
+            "password": "Neha@ActionProof#2026",
+        },
+    )
+    assert created.status_code == 201
+    assert created.json()["account_id"] == "AP-ACC-099"
+    assert "password_hash" not in created.json()
+
+    # Newly provisioned user signs in with their Company Account ID
+    neha_headers = _login_headers(tc, "AP-ACC-099", "Neha@ActionProof#2026")
+    me = tc.get("/api/auth/me", headers=neha_headers)
+    assert me.status_code == 200
+    assert me.json()["email"] == "neha.kapoor@actionproof.io"
+
+    # Suspending account immediately revokes access
+    susp = tc.put(
+        "/api/users/AP-ACC-099",
+        headers=cfo_headers,
+        json={"status": "suspended"},
+    )
+    assert susp.status_code == 200
+    assert tc.get("/api/auth/me", headers=neha_headers).status_code == 401
+    assert (
+        tc.post(
+            "/api/auth/login",
+            json={"identifier": "AP-ACC-099", "password": "Neha@ActionProof#2026"},
+        ).status_code
+        == 401
+    )
 
 
 def test_scenario_1_allow_creates_signed_receipt(client):
@@ -70,7 +119,7 @@ def test_scenario_1_allow_creates_signed_receipt(client):
             "recipient": "Apex Logistics Inc.",
             "amount": 10000,
             "currency": "USD",
-            "description": "Scenario 1 automatic payment",
+            "description": "Monthly freight invoice settlement",
             "requested_operation": "disburse_ach_payment",
         },
     )
@@ -88,11 +137,10 @@ def test_scenario_1_allow_creates_signed_receipt(client):
 
 def test_scenario_2_human_approval_sign_and_replay_prevention(client):
     tc, _, cfo_headers = client
-    emp_headers = _login_headers(tc, "jordan.taylor@actionproof.corp", "ActionProof!EMP2026")
-    tech_headers = _login_headers(tc, "arjun.mehta@actionproof.corp", "ActionProof!TECH2026")
-    acc_headers = _login_headers(tc, "priya.nair@actionproof.corp", "ActionProof!ACC2026")
+    emp_headers = _login_headers(tc, "AP-EMP-005", "Jordan@ActionProof#2026")
+    tech_headers = _login_headers(tc, "AP-ENG-004", "Arjun@ActionProof#2026")
+    acc_headers = _login_headers(tc, "AP-ACC-002", "Priya@ActionProof#2026")
 
-    # Employee can propose an action
     resp = tc.post(
         "/api/actions/submit",
         headers=emp_headers,
@@ -102,7 +150,7 @@ def test_scenario_2_human_approval_sign_and_replay_prevention(client):
             "recipient": "Apex Logistics Inc.",
             "amount": 75000,
             "currency": "USD",
-            "description": "Scenario 2 escalated payment",
+            "description": "Regional distribution hub settlement",
             "requested_operation": "disburse_ach_payment",
         },
     )
@@ -112,7 +160,6 @@ def test_scenario_2_human_approval_sign_and_replay_prevention(client):
     assert data["action"]["execution_status"] == "PENDING_HUMAN_APPROVAL"
     approval_id = data["approval"]["id"]
 
-    # Separation of duties: Employee and Technical Ops cannot approve
     assert (
         tc.post(
             f"/api/approvals/{approval_id}/approve",
@@ -130,7 +177,6 @@ def test_scenario_2_human_approval_sign_and_replay_prevention(client):
         == 403
     )
 
-    # Accounts Dept ($100k limit) CAN approve $75,000
     approved = tc.post(
         f"/api/approvals/{approval_id}/approve",
         headers=acc_headers,
@@ -139,10 +185,9 @@ def test_scenario_2_human_approval_sign_and_replay_prevention(client):
     assert approved.status_code == 200
     app_data = approved.json()
     assert app_data["approval"]["status"] == "APPROVED"
-    assert app_data["approval"]["reviewer_email"] == "priya.nair@actionproof.corp"
+    assert app_data["approval"]["reviewer_email"] == "priya.nair@actionproof.io"
     assert app_data["receipt"]["id"].startswith("RCP-")
 
-    # Replay attempt by CFO must fail with 409 Conflict
     replay = tc.post(
         f"/api/approvals/{approval_id}/approve",
         headers=cfo_headers,
@@ -153,11 +198,10 @@ def test_scenario_2_human_approval_sign_and_replay_prevention(client):
 
 def test_rbac_role_permissions_across_departments(client):
     tc, _, cfo_headers = client
-    emp_headers = _login_headers(tc, "jordan.taylor@actionproof.corp", "ActionProof!EMP2026")
-    acc_headers = _login_headers(tc, "priya.nair@actionproof.corp", "ActionProof!ACC2026")
-    tech_headers = _login_headers(tc, "arjun.mehta@actionproof.corp", "ActionProof!TECH2026")
+    emp_headers = _login_headers(tc, "AP-EMP-005", "Jordan@ActionProof#2026")
+    acc_headers = _login_headers(tc, "AP-ACC-002", "Priya@ActionProof#2026")
+    tech_headers = _login_headers(tc, "AP-ENG-004", "Arjun@ActionProof#2026")
 
-    # Employee & Accounts Dept & Tech Ops cannot modify policies (only CFO / CISO)
     for h in (emp_headers, acc_headers, tech_headers):
         assert (
             tc.put(
@@ -168,7 +212,6 @@ def test_rbac_role_permissions_across_departments(client):
             == 403
         )
 
-    # Employee cannot disable an agent; Technical Ops CAN
     assert (
         tc.put(
             "/api/agents/ap-finance-agent-04",
@@ -185,7 +228,6 @@ def test_rbac_role_permissions_across_departments(client):
         ).status_code
         == 200
     )
-    # Re-enable via CFO
     assert (
         tc.put(
             "/api/agents/ap-finance-agent-04",
@@ -195,7 +237,6 @@ def test_rbac_role_permissions_across_departments(client):
         == 200
     )
 
-    # Raise FIN-09 max cap to $200,000 as CFO, submit $150,000 -> REQUIRE_HUMAN
     assert (
         tc.put(
             "/api/policies/FIN-09",
@@ -219,7 +260,6 @@ def test_rbac_role_permissions_across_departments(client):
     )
     apr_high = high_val.json()["approval"]["id"]
 
-    # Accounts Dept ($100k cap) gets 403 on $150k; CFO ($500k cap) succeeds!
     assert (
         tc.post(
             f"/api/approvals/{apr_high}/approve",
@@ -249,7 +289,7 @@ def test_scenario_3_and_4_blocked_actions(client):
             "recipient": "Unknown Supplier",
             "amount": 5000,
             "currency": "USD",
-            "description": "Scenario 3 unknown vendor",
+            "description": "Unverified vendor payment",
             "requested_operation": "disburse_ach_payment",
         },
     )
@@ -266,7 +306,7 @@ def test_scenario_3_and_4_blocked_actions(client):
             "recipient": "Apex Logistics Inc.",
             "amount": 150000,
             "currency": "USD",
-            "description": "Scenario 4 excessive payment",
+            "description": "Excessive payment over cap",
             "requested_operation": "disburse_ach_payment",
         },
     )
@@ -286,7 +326,7 @@ def test_scenario_5_tamper_detection_on_receipt(client):
             "recipient": "Apex Logistics Inc.",
             "amount": 10000,
             "currency": "USD",
-            "description": "Scenario 5 tamper test",
+            "description": "Tamper integrity check",
             "requested_operation": "disburse_ach_payment",
         },
     )
@@ -338,14 +378,14 @@ def test_human_rejection_and_tamper_before_approval(client):
             "recipient": "Apex Logistics Inc.",
             "amount": 60000,
             "currency": "USD",
-            "description": "Test rejection flow",
+            "description": "Vendor verification review",
             "requested_operation": "disburse_ach_payment",
         },
     )
     approval_id = sub.json()["approval"]["id"]
     action_id = sub.json()["action"]["id"]
 
-    ciso_headers = _login_headers(tc, "marcus.chen@actionproof.corp", "ActionProof!SEC2026")
+    ciso_headers = _login_headers(tc, "AP-SEC-003", "Marcus@ActionProof#2026")
     rej = tc.post(
         f"/api/approvals/{approval_id}/reject",
         headers=ciso_headers,
@@ -362,7 +402,6 @@ def test_human_rejection_and_tamper_before_approval(client):
     assert replay_approve.status_code == 409
     assert tc.get(f"/api/actions/{action_id}", headers=headers).json()["execution_status"] == "REJECTED_BY_HUMAN"
 
-    # Tampered stored action payload fails approval integrity check
     sub2 = tc.post(
         "/api/actions/submit",
         headers=headers,
@@ -372,7 +411,7 @@ def test_human_rejection_and_tamper_before_approval(client):
             "recipient": "Apex Logistics Inc.",
             "amount": 90000,
             "currency": "USD",
-            "description": "Tamper before approval test",
+            "description": "Integrity verification before approval",
             "requested_operation": "disburse_ach_payment",
         },
     )

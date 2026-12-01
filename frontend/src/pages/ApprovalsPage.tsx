@@ -168,7 +168,7 @@ export function ApprovalsPage({ approvals, currentUser, onResolved }: ApprovalsP
             No {statusFilter === "ALL" ? "" : statusFilter.toLowerCase()} approval requests
           </p>
           <p className="mt-1 text-xs text-zinc-500">
-            Submit Scenario 2 ($75,000 payment) in the Agent Simulator to generate a human approval request.
+            Escalated actions exceeding automatic policy thresholds will appear here for executive review.
           </p>
         </Card>
       ) : (

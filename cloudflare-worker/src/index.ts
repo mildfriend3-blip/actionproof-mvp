@@ -1,10 +1,11 @@
 import {
-  CORPORATE_USERS,
+  ROLE_LABELS,
+  hashPasswordPbkdf2,
   issueSessionToken,
-  userToPublic,
-  verifyCredentials,
+  rowToCorporateUser,
+  verifyDbCredentials,
   verifySessionToken,
-  type CorporateUser,
+  type CorporateRole,
 } from "./auth";
 import {
   buildActionCanonicalPayload,
@@ -155,23 +156,26 @@ export default {
         });
       }
 
-      // Auth: List demo corporate personas (no tokens required on login screen)
-      if (path === "/api/auth/personas" && request.method === "GET") {
-        return jsonResponse(Object.values(CORPORATE_USERS));
-      }
-
-      // Auth: Corporate Login
+      // Auth: Corporate Login (Account ID or Corporate Email + Password)
       if (path === "/api/auth/login" && request.method === "POST") {
-        const body = (await request.json()) as { email?: string; password?: string };
-        const user = verifyCredentials(body.email || "", body.password || "");
+        const body = (await request.json()) as {
+          identifier?: string;
+          email?: string;
+          password?: string;
+        };
+        const ident = (body.identifier || body.email || "").trim();
+        if (!ident || !body.password) {
+          return errorResponse("Account ID / email and password are required", 400);
+        }
+        const user = await verifyDbCredentials(env.DB, ident, body.password);
         if (!user) {
-          return errorResponse("Invalid corporate email or passcode", 401);
+          return errorResponse("Invalid Account ID / email or password", 401);
         }
         const access_token = await issueSessionToken(user, env.ED25519_PRIVATE_KEY_JWK);
         return jsonResponse({
           access_token,
           token_type: "bearer",
-          user: userToPublic(user),
+          user,
         });
       }
 
@@ -181,6 +185,7 @@ export default {
         return errorResponse("Authentication required: missing Bearer token", 401);
       }
       const currentUser = await verifySessionToken(
+        env.DB,
         authHeader.slice(7).trim(),
         env.ED25519_PRIVATE_KEY_JWK
       );
@@ -191,7 +196,7 @@ export default {
       const checkPermission = (perm: string): Response | null => {
         if (!currentUser.permissions.includes(perm)) {
           return errorResponse(
-            `Access denied for role '${currentUser.role_label}' (${currentUser.department}): missing required permission '${perm}'.`,
+            `Access denied for ${currentUser.role_label} (${currentUser.department}): missing required permission '${perm}'.`,
             403
           );
         }
@@ -200,20 +205,154 @@ export default {
 
       // Auth: Current user
       if (path === "/api/auth/me" && request.method === "GET") {
-        return jsonResponse(userToPublic(currentUser));
+        return jsonResponse(currentUser);
+      }
+
+      // IAM: List Corporate Accounts
+      if (path === "/api/users" && request.method === "GET") {
+        const denied = checkPermission("users:read");
+        if (denied) return denied;
+        const { results } = await env.DB.prepare("SELECT * FROM users ORDER BY created_at ASC").all();
+        return jsonResponse((results || []).map((r) => rowToCorporateUser(r as Record<string, unknown>)));
+      }
+
+      // IAM: Provision Corporate Account
+      if (path === "/api/users" && request.method === "POST") {
+        const denied = checkPermission("users:write");
+        if (denied) return denied;
+        const body = (await request.json()) as Record<string, unknown>;
+        const accountId = String(body.account_id || "").trim().toUpperCase();
+        const email = String(body.email || "").trim().toLowerCase();
+        const name = String(body.name || "").trim();
+        const role = String(body.role || "") as CorporateRole;
+        const department = String(body.department || "").trim();
+        const password = String(body.password || "");
+        const maxApproval = Number(body.max_approval_usd ?? 0);
+
+        if (!accountId || !email || !name || !department || password.length < 8 || !(role in ROLE_LABELS)) {
+          return errorResponse("Valid account_id, email, name, role, department, and password (min 8 chars) required", 400);
+        }
+
+        const existing = await env.DB.prepare(
+          "SELECT account_id FROM users WHERE upper(account_id) = ? OR lower(email) = ?"
+        )
+          .bind(accountId, email)
+          .first();
+        if (existing) {
+          return errorResponse(`Account ID '${accountId}' or email '${email}' is already provisioned`, 409);
+        }
+
+        const saltBytes = crypto.getRandomValues(new Uint8Array(16));
+        const salt = Array.from(saltBytes).map((b) => b.toString(16).padStart(2, "0")).join("");
+        const pwHash = await hashPasswordPbkdf2(password, salt);
+        const now = new Date().toISOString();
+
+        await env.DB.prepare(
+          `INSERT INTO users (
+            account_id, email, name, role, role_label, department, status,
+            max_approval_usd, password_salt, password_hash, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`
+        )
+          .bind(
+            accountId,
+            email,
+            name,
+            role,
+            ROLE_LABELS[role],
+            department,
+            Math.round(maxApproval * 100) / 100,
+            salt,
+            pwHash,
+            now,
+            now
+          )
+          .run();
+
+        const created = await env.DB.prepare("SELECT * FROM users WHERE account_id = ?")
+          .bind(accountId)
+          .first();
+        return jsonResponse(rowToCorporateUser(created as Record<string, unknown>), 201);
+      }
+
+      // IAM: Update / Suspend / Activate Corporate Account
+      const userMatch = path.match(/^\/api\/users\/([^/]+)$/);
+      if (userMatch && request.method === "PUT") {
+        const denied = checkPermission("users:write");
+        if (denied) return denied;
+        const targetId = decodeURIComponent(userMatch[1]);
+        const row = await env.DB.prepare("SELECT * FROM users WHERE upper(account_id) = upper(?)")
+          .bind(targetId)
+          .first();
+        if (!row) return errorResponse(`Account '${targetId}' not found`, 404);
+        const body = (await request.json()) as Record<string, unknown>;
+
+        const newRole =
+          typeof body.role === "string" && body.role in ROLE_LABELS
+            ? (body.role as CorporateRole)
+            : (String(row.role) as CorporateRole);
+        const newName = typeof body.name === "string" ? body.name.trim() : String(row.name);
+        const newDept =
+          typeof body.department === "string" ? body.department.trim() : String(row.department);
+        const newStatus =
+          body.status === "active" || body.status === "suspended"
+            ? body.status
+            : String(row.status);
+        const newMax =
+          body.max_approval_usd !== undefined
+            ? Math.round(Number(body.max_approval_usd) * 100) / 100
+            : Number(row.max_approval_usd);
+
+        let newSalt = String(row.password_salt);
+        let newHash = String(row.password_hash);
+        if (typeof body.password === "string" && body.password.length >= 8) {
+          const saltBytes = crypto.getRandomValues(new Uint8Array(16));
+          newSalt = Array.from(saltBytes).map((b) => b.toString(16).padStart(2, "0")).join("");
+          newHash = await hashPasswordPbkdf2(body.password, newSalt);
+        }
+
+        const now = new Date().toISOString();
+        await env.DB.prepare(
+          `UPDATE users
+           SET name = ?, role = ?, role_label = ?, department = ?, status = ?,
+               max_approval_usd = ?, password_salt = ?, password_hash = ?, updated_at = ?
+           WHERE account_id = ?`
+        )
+          .bind(
+            newName,
+            newRole,
+            ROLE_LABELS[newRole],
+            newDept,
+            newStatus,
+            newMax,
+            newSalt,
+            newHash,
+            now,
+            String(row.account_id)
+          )
+          .run();
+
+        const updated = await env.DB.prepare("SELECT * FROM users WHERE account_id = ?")
+          .bind(String(row.account_id))
+          .first();
+        return jsonResponse(rowToCorporateUser(updated as Record<string, unknown>));
       }
 
       // Reviewers
       if (path === "/api/reviewers" && request.method === "GET") {
+        const { results } = await env.DB.prepare(
+          "SELECT * FROM users WHERE status = 'active' AND role IN ('cfo', 'security_admin', 'accounts_dept') ORDER BY max_approval_usd DESC"
+        ).all();
         return jsonResponse(
-          Object.values(CORPORATE_USERS)
-            .filter((u) => u.permissions.includes("approvals:decide"))
-            .map((u) => ({
+          (results || []).map((r) => {
+            const u = rowToCorporateUser(r as Record<string, unknown>);
+            return {
+              account_id: u.account_id,
               email: u.email,
               name: u.name,
               role: u.role_label,
               max_approval_usd: u.max_approval_usd,
-            }))
+            };
+          })
         );
       }
 

@@ -248,7 +248,7 @@ export function AgentsPage({ agents, policies, currentUser, onUpdated }: AgentsP
         <DialogContent className="max-w-xl">
           <form onSubmit={handleSave} className="space-y-4">
             <DialogHeader>
-              <DialogTitle>{editing ? `Edit Agent: ${editing.id}` : "Register Demo AI Agent"}</DialogTitle>
+              <DialogTitle>{editing ? `Edit Agent: ${editing.id}` : "Register AI Agent"}</DialogTitle>
               <DialogDescription>
                 Configure agent identity, permitted actions, and bound authorization policies.
               </DialogDescription>

@@ -211,19 +211,17 @@ export interface PublicKeyInfo {
 }
 
 export interface CorporateUser {
-  id: string;
+  account_id: string;
   email: string;
   name: string;
   role: "cfo" | "accounts_dept" | "security_admin" | "technical_ops" | "employee";
   role_label: string;
   department: string;
+  status: "active" | "suspended";
   max_approval_usd: number;
   permissions: string[];
-  description: string;
-}
-
-export interface DemoPersona extends CorporateUser {
-  demo_passcode: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface LoginResponse {
@@ -285,13 +283,38 @@ async function apiRequest<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  listPersonas: () => apiRequest<DemoPersona[]>("/api/auth/personas"),
-  login: (email: string, password: string) =>
+  login: (identifier: string, password: string) =>
     apiRequest<LoginResponse>("/api/auth/login", {
       method: "POST",
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ identifier, password }),
     }),
   getMe: () => apiRequest<CorporateUser>("/api/auth/me"),
+
+  listUsers: () => apiRequest<CorporateUser[]>("/api/users"),
+  createUser: (body: {
+    account_id: string;
+    email: string;
+    name: string;
+    role: CorporateUser["role"];
+    department: string;
+    max_approval_usd: number;
+    password: string;
+  }) => apiRequest<CorporateUser>("/api/users", { method: "POST", body: JSON.stringify(body) }),
+  updateUser: (
+    account_id: string,
+    body: Partial<{
+      name: string;
+      role: CorporateUser["role"];
+      department: string;
+      status: "active" | "suspended";
+      max_approval_usd: number;
+      password: string;
+    }>
+  ) =>
+    apiRequest<CorporateUser>(`/api/users/${encodeURIComponent(account_id)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
 
   getDashboardStats: () => apiRequest<DashboardStatsResponse>("/api/dashboard/stats"),
   getPublicKey: () => apiRequest<PublicKeyInfo>("/api/crypto/public-key"),

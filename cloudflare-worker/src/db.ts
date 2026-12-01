@@ -2,6 +2,20 @@ import { buildActionCanonicalPayload, computeSha256Digest, type Ed25519KeyContex
 import type { ActionRecord, AgentRecord, ApprovalRecord, PolicyRecord, ReceiptRecord } from "./types";
 
 const SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS users (
+    account_id TEXT PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('cfo', 'security_admin', 'accounts_dept', 'technical_ops', 'employee')),
+    role_label TEXT NOT NULL,
+    department TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('active', 'suspended')),
+    max_approval_usd REAL NOT NULL DEFAULT 0.0,
+    password_salt TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS agents (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -126,10 +140,93 @@ export async function ensureDbReady(db: D1Database, keys: Ed25519KeyContext): Pr
     await db.batch(SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)));
     initialized = true;
   }
+  const userRow = await db.prepare("SELECT COUNT(*) as cnt FROM users").first<{ cnt: number }>();
+  if ((userRow?.cnt ?? 0) === 0) {
+    await seedCorporateUsers(db);
+  }
   const row = await db.prepare("SELECT COUNT(*) as cnt FROM policies").first<{ cnt: number }>();
   if ((row?.cnt ?? 0) === 0) {
     await seedDemoData(db, keys);
   }
+}
+
+async function seedCorporateUsers(db: D1Database): Promise<void> {
+  const tSeed = new Date(Date.now() - 72 * 3600 * 1000).toISOString();
+  const accounts = [
+    [
+      "AP-CFO-001",
+      "elena.vance@actionproof.io",
+      "Elena Vance",
+      "cfo",
+      "Chief Financial Officer (CFO)",
+      "Executive Finance",
+      "active",
+      500000,
+      "ap-salt-cfo-101",
+      "56636985eb0d2191df7c7a17919ffb0f159199ddafc667596e0202b17e45edba",
+    ],
+    [
+      "AP-ACC-002",
+      "priya.nair@actionproof.io",
+      "Priya Nair",
+      "accounts_dept",
+      "Accounts & Treasury Manager",
+      "Accounts Department",
+      "active",
+      100000,
+      "ap-salt-acc-202",
+      "4830ef2de55a63d6f81e4e12fb1b69aa4b8d5d325b7eb996170f3250bd698305",
+    ],
+    [
+      "AP-SEC-003",
+      "marcus.chen@actionproof.io",
+      "Marcus Chen",
+      "security_admin",
+      "Chief Information Security Officer (CISO)",
+      "Corporate Information Security",
+      "active",
+      500000,
+      "ap-salt-sec-303",
+      "c7957f7dd4b2178bebcc9317fadf3bc18d21ffdb9f2eb46c5bd3d609ed0e512a",
+    ],
+    [
+      "AP-ENG-004",
+      "arjun.mehta@actionproof.io",
+      "Arjun Mehta",
+      "technical_ops",
+      "Principal Platform Engineer",
+      "AI Infrastructure & Engineering",
+      "active",
+      0,
+      "ap-salt-eng-404",
+      "2ec06713ba066ece165d1d452d2bb2e720e54e58b31c1c29d45a9fb362ffe202",
+    ],
+    [
+      "AP-EMP-005",
+      "jordan.taylor@actionproof.io",
+      "Jordan Taylor",
+      "employee",
+      "Corporate Employee",
+      "Global Procurement Operations",
+      "active",
+      0,
+      "ap-salt-emp-505",
+      "bd1245232d35790217da9dabc7d38da979405cc0f15f2944d37228422923c1a5",
+    ],
+  ] as const;
+
+  await db.batch(
+    accounts.map((a) =>
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO users (
+            account_id, email, name, role, role_label, department, status,
+            max_approval_usd, password_salt, password_hash, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], tSeed, tSeed)
+    )
+  );
 }
 
 function shortId(prefix: string): string {

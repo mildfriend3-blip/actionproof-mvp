@@ -124,7 +124,7 @@ export function ReceiptsPage({ receipts, publicKey }: ReceiptsPageProps) {
             <div>
               <CardTitle>Cryptographic Integrity Verifier</CardTitle>
               <CardDescription>
-                Ed25519 Key <code className="text-zinc-300">{publicKey?.fingerprint || "..."}</code> • Append-only MVP ledger (SQLite triggers; not WORM storage)
+                Ed25519 Key <code className="text-zinc-300">{publicKey?.fingerprint || "..."}</code> • Append-only receipt ledger with SHA-256 payload binding
               </CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -138,7 +138,7 @@ export function ReceiptsPage({ receipts, publicKey }: ReceiptsPageProps) {
                 <>
                   <Button size="sm" variant="destructive" onClick={simulateTamperScenario5} disabled={verifying}>
                     <AlertTriangle className="h-3.5 w-3.5" />
-                    Simulate Tamper (Scenario 5)
+                    Test Tamper Detection
                   </Button>
                   <Button size="sm" variant="secondary" onClick={restoreOriginal} disabled={verifying}>
                     <RotateCcw className="h-3.5 w-3.5" />
