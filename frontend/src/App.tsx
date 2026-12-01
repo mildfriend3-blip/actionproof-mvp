@@ -174,8 +174,8 @@ function ActionProofShell() {
   const meta = TAB_META[activeTab];
 
   return (
-    <div className="min-h-screen flex bg-[#07070b] text-zinc-100 relative overflow-x-hidden">
-      <div className="pointer-events-none fixed inset-x-0 top-0 h-80 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-violet-900/20 via-purple-950/5 to-transparent" />
+    <div className="min-h-screen flex bg-[#060608] text-zinc-100 relative overflow-x-hidden">
+      <div className="pointer-events-none fixed inset-x-0 top-0 h-72 bg-[radial-gradient(ellipse_55%_40%_at_50%_0%,rgba(124,108,240,0.06),transparent)]" />
 
       <Sidebar
         activeTab={activeTab}
@@ -189,7 +189,6 @@ function ActionProofShell() {
         <Topbar
           title={meta.title}
           subtitle={meta.subtitle}
-          publicKey={publicKey}
           currentUser={currentUser}
           onLogout={handleLogout}
           onOpenMobileMenu={() => setMobileOpen(true)}
@@ -197,7 +196,7 @@ function ActionProofShell() {
           refreshing={refreshing}
         />
 
-        <main className="flex-1 p-4 sm:p-6 max-w-[1480px] w-full mx-auto">
+        <main className="flex-1 p-5 sm:p-8 max-w-[1360px] w-full mx-auto">
           {activeTab === "overview" && (
             <OverviewPage
               stats={stats}

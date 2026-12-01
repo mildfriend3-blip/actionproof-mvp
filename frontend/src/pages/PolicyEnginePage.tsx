@@ -41,22 +41,22 @@ export function PolicyEnginePage({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-[#0d0d15] p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/[0.07] bg-[#0c0c10] p-5">
         <div className="flex items-center gap-3">
-          <div className="rounded-lg border border-violet-500/30 bg-violet-500/15 p-2 text-violet-300">
-            <Scale className="h-5 w-5" />
+          <div className="rounded-xl border border-white/[0.08] bg-white/[0.04] p-2.5 text-[#b5a9ff]">
+            <Scale className="h-4 w-4" />
           </div>
           <div>
             <h2 className="text-sm font-semibold text-white">
-              Deterministic Policy Engine (LLM-Independent)
+              Deterministic Policy Engine
             </h2>
-            <p className="text-xs text-zinc-400">
-              Evaluates identity registry, RBAC action scope, restricted operations, vendor allowlists, and spending bands in strict fail-closed order.
+            <p className="text-xs text-zinc-500">
+              LLM-independent fail-closed rule evaluation across identity, RBAC, restricted ops, allowlists, and thresholds.
             </p>
           </div>
         </div>
-        <Button size="sm" variant="outline" onClick={() => onNavigate("policies")}>
-          Configure Policies & Thresholds
+        <Button size="sm" variant="secondary" onClick={() => onNavigate("policies")}>
+          Configure Policies
           <ArrowUpRight className="h-3.5 w-3.5" />
         </Button>
       </div>

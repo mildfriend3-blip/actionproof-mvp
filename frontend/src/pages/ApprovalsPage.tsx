@@ -133,15 +133,15 @@ export function ApprovalsPage({ approvals, currentUser, onResolved }: ApprovalsP
             </div>
           </div>
 
-          <div className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#09090f] p-1">
+          <div className="flex items-center gap-1 rounded-lg border border-white/[0.07] bg-[#08080b] p-1">
             {(["PENDING", "APPROVED", "REJECTED", "ALL"] as const).map((tab) => (
               <button
                 key={tab}
                 onClick={() => setStatusFilter(tab)}
                 className={`rounded-md px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-colors ${
                   statusFilter === tab
-                    ? "bg-violet-600/30 text-violet-200"
-                    : "text-zinc-400 hover:text-zinc-200"
+                    ? "bg-white/[0.1] text-white"
+                    : "text-zinc-500 hover:text-zinc-200"
                 }`}
               >
                 {tab}
@@ -211,7 +211,7 @@ export function ApprovalsPage({ approvals, currentUser, onResolved }: ApprovalsP
                       </div>
                     </div>
 
-                    <div className="rounded-lg border border-amber-500/20 bg-amber-950/10 p-3 text-xs text-amber-100/90">
+                    <div className="rounded-xl border border-amber-500/20 bg-amber-500/[0.05] p-3 text-xs text-amber-100/90">
                       <span className="font-mono text-amber-300 mr-2">[{item.triggered_rule_id}]</span>
                       {item.escalation_reason}
                     </div>

@@ -162,10 +162,10 @@ export function PoliciesPage({ policies, auditHistory, currentUser, onUpdated }:
                     setCreatingNew(false);
                     setSelectedId(p.id);
                   }}
-                  className={`w-full rounded-lg border p-3 text-left transition-colors cursor-pointer ${
+                  className={`w-full rounded-xl border p-3.5 text-left transition-colors cursor-pointer ${
                     active
-                      ? "border-violet-500/50 bg-violet-950/25"
-                      : "border-zinc-800 bg-[#090910] hover:border-zinc-700"
+                      ? "border-[#8b7cf6]/40 bg-white/[0.05]"
+                      : "border-white/[0.06] bg-[#08080b] hover:border-white/[0.12]"
                   }`}
                 >
                   <div className="flex items-center justify-between">

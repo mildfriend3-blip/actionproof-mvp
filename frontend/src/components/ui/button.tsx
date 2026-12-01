@@ -4,25 +4,27 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/70 disabled:pointer-events-none disabled:opacity-50 cursor-pointer",
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-[13px] font-medium transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8b7cf6]/50 disabled:pointer-events-none disabled:opacity-40 cursor-pointer",
   {
     variants: {
       variant: {
         default:
-          "bg-gradient-to-r from-violet-600 to-purple-600 text-white shadow-sm shadow-violet-950/50 hover:from-violet-500 hover:to-purple-500",
+          "bg-[#f4f4f6] text-[#09090d] hover:bg-white shadow-sm",
+        accent:
+          "bg-[#6d5efc] text-white hover:bg-[#7c6ef8] shadow-sm",
         secondary:
-          "bg-zinc-900 text-zinc-100 border border-zinc-800 hover:bg-zinc-800/80 hover:border-zinc-700",
+          "bg-white/[0.05] text-zinc-200 border border-white/[0.09] hover:bg-white/[0.09] hover:text-white",
         outline:
-          "border border-violet-500/30 bg-violet-950/20 text-violet-200 hover:bg-violet-900/30 hover:border-violet-400/50",
-        ghost: "text-zinc-300 hover:bg-zinc-800/70 hover:text-zinc-100",
+          "border border-white/[0.12] bg-transparent text-zinc-200 hover:bg-white/[0.05] hover:text-white",
+        ghost: "text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100",
         destructive:
-          "bg-rose-600/90 text-white hover:bg-rose-500 border border-rose-500/40",
+          "bg-rose-500/15 text-rose-300 border border-rose-500/30 hover:bg-rose-500/25",
         success:
-          "bg-emerald-600/90 text-white hover:bg-emerald-500 border border-emerald-500/40",
+          "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25",
       },
       size: {
         default: "h-9 px-4 py-2",
-        sm: "h-8 rounded-md px-3 text-xs",
+        sm: "h-8 rounded-lg px-3 text-xs",
         lg: "h-10 rounded-lg px-6",
         icon: "h-9 w-9",
       },

@@ -146,7 +146,7 @@ export function AgentsPage({ agents, policies, currentUser, onUpdated }: AgentsP
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <CardTitle className="flex items-center gap-2">
-              <Bot className="h-4 w-4 text-violet-400" />
+              <Bot className="h-4 w-4 text-[#b5a9ff]" />
               Autonomous Agent Directory ({agents.length})
             </CardTitle>
             <CardDescription>

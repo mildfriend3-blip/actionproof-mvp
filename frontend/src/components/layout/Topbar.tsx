@@ -1,11 +1,10 @@
-import { KeyRound, LogOut, Menu, RefreshCw, Shield, UserCheck } from "lucide-react";
+import { LogOut, Menu, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { CorporateUser, PublicKeyInfo } from "@/lib/api";
+import type { CorporateUser } from "@/lib/api";
 
 interface TopbarProps {
   title: string;
   subtitle: string;
-  publicKey: PublicKeyInfo | null;
   currentUser: CorporateUser;
   onLogout: () => void;
   onOpenMobileMenu: () => void;
@@ -16,7 +15,6 @@ interface TopbarProps {
 export function Topbar({
   title,
   subtitle,
-  publicKey,
   currentUser,
   onLogout,
   onOpenMobileMenu,
@@ -24,54 +22,44 @@ export function Topbar({
   refreshing,
 }: TopbarProps) {
   return (
-    <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 bg-[#07070b]/85 px-4 py-3.5 backdrop-blur-md sm:px-6">
+    <header className="sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-white/[0.06] bg-[#060608]/85 px-5 h-16 backdrop-blur-md sm:px-8">
       <div className="flex items-center gap-3 min-w-0">
         <button
           onClick={onOpenMobileMenu}
-          className="lg:hidden rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-zinc-300 hover:bg-zinc-800 cursor-pointer"
+          className="lg:hidden rounded-lg border border-white/[0.08] bg-white/[0.03] p-2 text-zinc-300 hover:bg-white/[0.06] cursor-pointer"
           aria-label="Open menu"
         >
           <Menu className="h-4 w-4" />
         </button>
         <div className="min-w-0">
-          <h1 className="text-base sm:text-lg font-semibold tracking-tight text-white truncate">
+          <h1 className="text-sm sm:text-[15px] font-semibold tracking-tight text-white truncate">
             {title}
           </h1>
-          <p className="text-xs text-zinc-400 truncate">{subtitle}</p>
+          <p className="hidden sm:block text-[11px] text-zinc-500 truncate">{subtitle}</p>
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        {publicKey && (
-          <div
-            title={`Ed25519 Public Key Fingerprint: ${publicKey.fingerprint}`}
-            className="hidden xl:flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#0d0d15] px-2.5 py-1.5 text-[11px] text-zinc-300"
-          >
-            <KeyRound className="h-3.5 w-3.5 text-violet-400" />
-            <span className="font-mono text-violet-300">{publicKey.fingerprint}</span>
-          </div>
-        )}
-        <div className="hidden md:flex items-center gap-1.5 rounded-lg border border-violet-500/25 bg-violet-950/20 px-2.5 py-1.5 text-[11px] text-violet-200">
-          <Shield className="h-3.5 w-3.5 text-violet-400" />
-          <span>Simulation Adapter</span>
+      <div className="flex items-center gap-2.5">
+        <div className="hidden md:flex items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1 text-xs">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+          <span className="font-medium text-zinc-200">{currentUser.name}</span>
+          <span className="text-zinc-600">•</span>
+          <span className="text-[#b5a9ff]">{currentUser.role_label}</span>
         </div>
 
-        <div className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-[#0d0d16] px-2.5 py-1 text-xs">
-          <UserCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-          <div className="leading-tight">
-            <div className="font-medium text-white">{currentUser.name}</div>
-            <div className="text-[10px] text-violet-300">{currentUser.role_label}</div>
-          </div>
-        </div>
-
-        <Button variant="secondary" size="sm" onClick={onRefresh} disabled={refreshing}>
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={onRefresh}
+          disabled={refreshing}
+          title="Refresh data"
+        >
           <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-          <span className="hidden sm:inline">Refresh</span>
         </Button>
 
-        <Button variant="outline" size="sm" onClick={onLogout} title="Switch corporate account">
+        <Button variant="secondary" size="sm" onClick={onLogout}>
           <LogOut className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Switch Role</span>
+          <span>Switch Role</span>
         </Button>
       </div>
     </header>
